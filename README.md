@@ -32,10 +32,12 @@ with different vocoders and different hardware.
 | **YSF / C4FM** | header + voice | header + voice | AMBE+2 (opaque) | FICH, CSD callsigns, V/D Mode 1 voice, DG-ID |
 | **P25** | — | — | — | not implemented; the modem is ready for a mode crate |
 
-M17 is the only mode with a complete open voice chain. DMR and D-STAR transmit
-fully valid framing, colour code / IDs / callsigns and the canonical silence
-frames, and can replay imported 72-bit AMBE codewords; they do **not** contain an
-AMBE encoder or decoder. See [Legal](#legal).
+M17 is the only mode whose voice codec is part of the engine (Codec2 3200).
+DMR, D-STAR and YSF carry AMBE as opaque 72-bit codewords and can transmit
+valid framing, IDs/callsigns, the canonical silence frames and imported frames.
+The engine contains no AMBE codec, by design; the reference **difem** web
+frontend bundles the MIT-licensed `xombe` encoder/decoder for live voice, and
+its CLI uses silence/imported frames. See [Legal](#legal).
 
 ## Crates
 
@@ -195,11 +197,11 @@ optimisation).
 * **Codec2** is LGPL-2.1. The `codec2` crate used by the wasm and CLI frontends is
   an independent pure-Rust implementation; it is linked into those frontends,
   not into the mode crates.
-* **AMBE+2 is patented by DVSI.** dv8 contains no AMBE encoder or decoder. DMR,
-  D-STAR and YSF carry and expose 72-bit codewords, and transmit the canonical
-  silence frame; real voice requires frames from a licensed encoder, a capture
-  from a radio, or a hardware vocoder integrated by a frontend. Do not treat
-  arbitrary payloads as a voice codec.
+* **AMBE+2 is patented by DVSI.** dv8 itself contains no AMBE encoder or
+  decoder. The reference **difem** web frontend bundles `xombe` (MIT,
+  reverse-engineered, not DVSI-licensed) for live DMR/D-STAR/YSF voice; that is a
+  frontend patent-risk decision, documented in `difem/THIRD_PARTY.md`. The engine
+  remains codec-agnostic so a DVSI-licensed codec or dongle can replace it.
 * The protocol facts (sync words, polynomials, interleaving, field layouts) come
   from the public specifications and were independently implemented. No GPL
   reference code was copied; see `PROJECT_STATE.md` for the verification notes.

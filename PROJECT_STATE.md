@@ -15,7 +15,9 @@ and a small web/CLI surface.
 * **118 automated tests pass** (`cargo test --workspace`), no hardware needed.
 * The **native CLI** round-trips all four modes end to end (`dv8 selftest`).
 * The **browser build** self-tests all four modes from `file://` in Chrome
-  (`dist/difem.html?selftest=1` → `data-selftest="pass"`).
+  (`dist/difem.html?selftest=1` → `data-selftest="pass"`); the difem frontend
+  adds xombe AMBE encode/decode, so its voice events now carry real audio
+  (self-test RMS 3.8k–5.2k).
 * No C toolchain is required; no GPL code was copied into the engine.
 
 ## 2. What works
@@ -166,10 +168,11 @@ headless Chrome, which is the strongest available check without radios.
 
 ## 4. Known limitations / caveats
 
-1. **No AMBE vocoder.** DMR/D-STAR/YSF voice is silence or imported 72-bit frames.
-   Commercial radios need a matching Voice LC header, colour code and talkgroup
-   to unmute; the transmitter provides all of those, but audio is silence unless
-   real frames are supplied.
+1. **The engine has no AMBE vocoder.** DMR/D-STAR/YSF voice is opaque 72-bit
+   frames. The reference difem web frontend bundles xombe (MIT, patent-encumbered)
+   to encode/decode live voice; the CLI still sends silence/imported frames. A
+   frontend can substitute a DVSI-licensed codec or dongle without touching the
+   engine.
 2. **DMR is simplex/MS oriented.** Voice sync is sent every burst instead of the
    A–F embedded-signalling superframe; repeaters may still decode the call, but
    this is not a full Tier II subscriber implementation yet. CACH is not sent.
@@ -210,8 +213,9 @@ headless Chrome, which is the strongest available check without radios.
 6. **YSF completeness**: text/GPS/D-PRS and WIRES-X payloads, V/D Mode 2,
    voice-FR/data-FR, DG-ID receive filtering, low-deviation operation and
    header repetition for late entry.
-7. **Optional AMBE integration**: keep the core untouched; a frontend can add a
-   hardware DVSI dongle or an explicitly licensed encoder as a `Vocoder` plugin.
+7. **AMBE integration**: done in the difem page via xombe. A DVSI licence, a
+   hardware dongle backend, or a native CLI codec path remain open; the engine
+   should stay codec-agnostic.
 8. **P25 Phase 1** as a new mode crate (the 4800 sym/s 4FSK modem and sync
    machinery already exist).
 8. **Performance**: SIMD-friendly inner loops, benchmark harness, optional
@@ -241,8 +245,10 @@ snapshot. `cargo clippy --workspace` reports only stylistic lints (range loops,
   never by the mode crates.
 * YSF facts were cross-checked against MMDVM/MMDVMHost (GPL); only protocol
   constants and independently generated vectors were used, not copied code.
-* AMBE+2: patented (DVSI). No encoder or decoder is included. This is a
-  deliberate legal boundary, not an oversight.
+* AMBE+2: patented (DVSI). dv8 contains no encoder or decoder. The difem
+  frontend bundles xombe (MIT, reverse-engineered) with an explicit patent
+  notice; that is a frontend decision, not part of the engine's MIT/Apache
+  grant.
 * Protocol constants are facts. Reference implementations were read for
   verification; no GPL code, tables or comments were copied. Each mode's tests
   contain independently generated golden vectors.
