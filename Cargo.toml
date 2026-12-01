@@ -1,9 +1,9 @@
 [workspace]
 resolver = "2"
-members = ["crates/dv8-core", "crates/dv8-m17", "crates/dv8-dmr", "crates/dv8-dstar", "crates/dv8-wasm", "crates/dv8-cli", "crates/dv8-ysf", "crates/dv8-ambe"]
+members = ["crates/dv8-core", "crates/dv8-m17", "crates/dv8-dmr", "crates/dv8-dstar", "crates/dv8-wasm", "crates/dv8-cli", "crates/dv8-ysf", "crates/dv8-ambe", "crates/dv8-p25"]
 
 [workspace.package]
-version = "0.3.0"
+version = "0.4.0"
 edition = "2021"
 rust-version = "1.82"
 license = "MIT OR Apache-2.0"

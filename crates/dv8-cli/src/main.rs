@@ -15,12 +15,14 @@ use std::env;
 use std::fs::File;
 use std::io::BufWriter;
 
+use blip25_vocoder::vocoder::{Rate as P25Rate, Vocoder as P25Vocoder};
 use dv8_ambe::{Codec as AmbeCodec, Decoder as AmbeDecoder, Encoder as AmbeEncoder};
 use dv8_core::event::{Codec, DvMode, RxEvent, TxPayload, VoiceFrame};
 use dv8_core::{Receiver, Transmitter};
 use dv8_dmr::{DmrConfig, DmrReceiver, DmrTransmitter};
 use dv8_dstar::{DStarConfig, DStarReceiver, DStarTransmitter};
 use dv8_m17::{M17Config, M17Receiver, M17Transmitter};
+use dv8_p25::{P25Config, P25Receiver, P25Transmitter};
 use dv8_ysf::{YsfConfig, YsfReceiver, YsfTransmitter};
 
 fn ambe_codec(mode: DvMode) -> AmbeCodec {
@@ -64,6 +66,17 @@ fn decode_voice_events(mode: DvMode, events: &[RxEvent]) -> Vec<i16> {
                 }
             }
         }
+    } else if mode == DvMode::P25 {
+        let mut dec = P25Vocoder::new(P25Rate::FullRate7200x4400);
+        for e in events {
+            if let RxEvent::Voice(v) = e {
+                let mut f = [0u8; 18];
+                f.copy_from_slice(&v.data[..18]);
+                if let Ok(pcm) = dec.decode_bits(&f) {
+                    out.extend_from_slice(&pcm);
+                }
+            }
+        }
     } else if let Some(mut dec) = AmbeDecoder::new(ambe_codec(mode)) {
         for e in events {
             if let RxEvent::Voice(v) = e {
@@ -83,9 +96,9 @@ fn usage() {
         "dv8 {}\n\
          usage:\n\
          \x20 dv8 selftest\n\
-         \x20 dv8 mod --mode m17|dmr|dstar|ysf --out FILE.wav [--seconds N] [--gain 0..1]\n\
-         \x20 dv8 demod --mode m17|dmr|dstar|ysf --in FILE.wav [--voice-out FILE.wav] [--verbose]\n\
-         \x20 dv8 loopback --mode m17|dmr|dstar|ysf [--seconds N]\n",
+         \x20 dv8 mod --mode m17|dmr|dstar|ysf|p25 --out FILE.wav [--seconds N] [--gain 0..1]\n\
+         \x20 dv8 demod --mode m17|dmr|dstar|ysf|p25 --in FILE.wav [--voice-out FILE.wav] [--verbose]\n\
+         \x20 dv8 loopback --mode m17|dmr|dstar|ysf|p25 [--seconds N]\n",
         env!("CARGO_PKG_VERSION")
     );
 }
@@ -138,6 +151,7 @@ fn parse_mode(args: &[String]) -> DvMode {
         "dmr" | "DMR" => DvMode::Dmr,
         "dstar" | "d-star" | "DSTAR" => DvMode::DStar,
         "ysf" | "c4fm" | "fusion" => DvMode::Ysf,
+        "p25" | "phase1" => DvMode::P25,
         m => {
             eprintln!("unknown mode: {m}");
             std::process::exit(2);
@@ -149,7 +163,13 @@ fn parse_mode(args: &[String]) -> DvMode {
 
 fn selftest() -> Result<(), String> {
     let mut ok = true;
-    for mode in [DvMode::M17, DvMode::Dmr, DvMode::DStar, DvMode::Ysf] {
+    for mode in [
+        DvMode::M17,
+        DvMode::Dmr,
+        DvMode::DStar,
+        DvMode::Ysf,
+        DvMode::P25,
+    ] {
         let (headers, voices, rms) = loopback(mode, 6.0)?;
         let pass = headers > 0 && voices > 0 && rms > 50.0;
         ok &= pass;
@@ -278,7 +298,30 @@ fn loopback(mode: DvMode, seconds: f32) -> Result<(u32, u32, f32), String> {
                 rx.process(&chunk, &mut events);
             }
         }
-        DvMode::P25 => return Err("P25 is not implemented".into()),
+        DvMode::P25 => {
+            let mut tx = P25Transmitter::new(P25Config::default());
+            let mut rx = P25Receiver::new();
+            let mut enc = P25Vocoder::new(P25Rate::FullRate7200x4400);
+            let mut phase = 0usize;
+            tx.set_gain(0.5);
+            tx.key(true);
+            for _ in 0..blocks {
+                let frame = enc
+                    .encode_pcm(&tone_frame(&mut phase))
+                    .map_err(|e| e.to_string())?;
+                let mut v = VoiceFrame::empty(DvMode::P25, Codec::Imbe);
+                v.bits = 144;
+                v.data[..18].copy_from_slice(&frame);
+                tx.push(TxPayload::Voice(v)).map_err(|e| e.to_string())?;
+                tx.pull(&mut chunk);
+                rx.process(&chunk, &mut events);
+            }
+            let _ = tx.push(TxPayload::End);
+            for _ in 0..60 {
+                tx.pull(&mut chunk);
+                rx.process(&chunk, &mut events);
+            }
+        }
     }
 
     headers = events
@@ -443,7 +486,35 @@ fn cmd_mod(args: &[String]) -> Result<(), String> {
                 write_i16(&mut writer, &chunk)?;
             }
         }
-        DvMode::P25 => return Err("P25 is not implemented".into()),
+        DvMode::P25 => {
+            let mut tx = P25Transmitter::new(P25Config::default());
+            let mut enc = P25Vocoder::new(P25Rate::FullRate7200x4400);
+            let mut phase = 0usize;
+            tx.set_gain(gain);
+            tx.key(true);
+            while written < total {
+                let frame = enc
+                    .encode_pcm(&tone_frame(&mut phase))
+                    .map_err(|e| e.to_string())?;
+                let mut v = VoiceFrame::empty(DvMode::P25, Codec::Imbe);
+                v.bits = 144;
+                v.data[..18].copy_from_slice(&frame);
+                let _ = tx.push(TxPayload::Voice(v));
+                tx.pull(&mut chunk);
+                write_i16(&mut writer, &chunk)?;
+                written += chunk.len();
+            }
+            for frame in enc.flush_encode() {
+                let mut v = VoiceFrame::empty(DvMode::P25, Codec::Imbe);
+                v.bits = 144;
+                v.data[..18].copy_from_slice(&frame);
+                let _ = tx.push(TxPayload::Voice(v));
+            }
+            for _ in 0..60 {
+                tx.pull(&mut chunk);
+                write_i16(&mut writer, &chunk)?;
+            }
+        }
     }
     writer.finalize().map_err(|e| e.to_string())?;
     println!("wrote {out}: {seconds:.2}s, {mode:?}, gain {gain:.2}");
@@ -552,7 +623,13 @@ fn cmd_demod(args: &[String]) -> Result<(), String> {
             }
             println!("{:?}", rx.status());
         }
-        DvMode::P25 => return Err("P25 is not implemented".into()),
+        DvMode::P25 => {
+            let mut rx = P25Receiver::new();
+            for chunk in samples.chunks(960) {
+                rx.process(chunk, &mut events);
+            }
+            println!("{:?}", rx.status());
+        }
     }
 
     let headers = events

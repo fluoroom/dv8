@@ -14,11 +14,13 @@
 //! Audio stays in `Float32Array`s and no JSON is produced inside the audio
 //! path; only the 20 Hz-ish event poll allocates.
 
+use blip25_vocoder::vocoder::{Rate as P25Rate, Vocoder as P25Codec};
 use dv8_core::event::{Codec, DvMode, HeaderInfo, RxEvent, TxPayload, VoiceFrame};
 use dv8_core::{Callsign, Receiver, Transmitter, SAMPLE_RATE};
 use dv8_dmr::{DmrConfig, DmrReceiver, DmrTransmitter};
 use dv8_dstar::{DStarConfig, DStarReceiver, DStarTransmitter};
 use dv8_m17::{M17Config, M17Receiver, M17Transmitter};
+use dv8_p25::{P25Config, P25Receiver, P25Transmitter};
 use dv8_ysf::{YsfConfig, YsfReceiver, YsfTransmitter};
 use wasm_bindgen::prelude::*;
 
@@ -37,6 +39,8 @@ pub struct Engine {
     dstar_tx: DStarTransmitter,
     ysf_rx: YsfReceiver,
     ysf_tx: YsfTransmitter,
+    p25_rx: P25Receiver,
+    p25_tx: P25Transmitter,
     events: Vec<RxEvent>,
     sample_clock: u64,
     rx_enabled: bool,
@@ -63,6 +67,8 @@ impl Engine {
             dstar_tx: DStarTransmitter::new(DStarConfig::default()),
             ysf_rx: YsfReceiver::new(),
             ysf_tx: YsfTransmitter::new(YsfConfig::default()),
+            p25_rx: P25Receiver::new(),
+            p25_tx: P25Transmitter::new(P25Config::default()),
             events: Vec::with_capacity(MAX_EVENTS),
             sample_clock: 0,
             rx_enabled: true,
@@ -82,9 +88,6 @@ impl Engine {
     /// Select the active mode: `m17`, `dmr` or `dstar`.
     pub fn set_mode(&mut self, mode: &str) -> Result<(), JsValue> {
         let m = DvMode::parse(mode).ok_or_else(|| JsValue::from_str("unknown mode"))?;
-        if m == DvMode::P25 {
-            return Err(JsValue::from_str("P25 is not implemented"));
-        }
         if m != self.mode {
             self.mode = m;
             self.events.clear();
@@ -184,6 +187,7 @@ impl Engine {
         self.dmr_tx.set_gain(gain);
         self.dstar_tx.set_gain(gain);
         self.ysf_tx.set_gain(gain);
+        self.p25_tx.set_gain(gain);
     }
 
     /// Key or unkey the transmitter.
@@ -193,7 +197,7 @@ impl Engine {
             DvMode::Dmr => self.dmr_tx.key(on),
             DvMode::DStar => self.dstar_tx.key(on),
             DvMode::Ysf => self.ysf_tx.key(on),
-            DvMode::P25 => {}
+            DvMode::P25 => self.p25_tx.key(on),
         }
     }
 
@@ -204,10 +208,7 @@ impl Engine {
             DvMode::Dmr => self.dmr_tx.pull(out),
             DvMode::DStar => self.dstar_tx.pull(out),
             DvMode::Ysf => self.ysf_tx.pull(out),
-            DvMode::P25 => {
-                out.fill(0.0);
-                out.len()
-            }
+            DvMode::P25 => self.p25_tx.pull(out),
         };
         n
     }
@@ -224,7 +225,7 @@ impl Engine {
             DvMode::Dmr => self.dmr_rx.process(input, events),
             DvMode::DStar => self.dstar_rx.process(input, events),
             DvMode::Ysf => self.ysf_rx.process(input, events),
-            DvMode::P25 => {}
+            DvMode::P25 => self.p25_rx.process(input, events),
         }
         if self.events.len() > MAX_EVENTS {
             let excess = self.events.len() - MAX_EVENTS;
@@ -249,6 +250,51 @@ impl Engine {
         v.bits = 64;
         v.data[..8].copy_from_slice(frame);
         self.m17_tx
+            .push(TxPayload::Voice(v))
+            .map_err(|e| JsValue::from_str(&e.to_string()))
+    }
+
+    /// Configure the P25 Phase 1 NAC, source/destination IDs and call type.
+    pub fn configure_p25(
+        &mut self,
+        nac: u16,
+        src: u32,
+        dst: u32,
+        group: bool,
+    ) -> Result<(), JsValue> {
+        if nac > 0x0FFF {
+            return Err(JsValue::from_str("NAC must be 0..4095"));
+        }
+        if src > 0x00FF_FFFF {
+            return Err(JsValue::from_str("P25 source ID is 24 bits"));
+        }
+        if group && dst > 0xFFFF {
+            return Err(JsValue::from_str("P25 talkgroup is 16 bits"));
+        }
+        if !group && dst > 0x00FF_FFFF {
+            return Err(JsValue::from_str("P25 unit ID is 24 bits"));
+        }
+        self.p25_tx.set_config(P25Config {
+            nac,
+            src,
+            dst,
+            group,
+        });
+        Ok(())
+    }
+
+    /// Queue one 18-byte (144-bit) P25 IMBE wire frame.
+    pub fn push_imbe(&mut self, frame: &[u8]) -> Result<(), JsValue> {
+        if self.mode != DvMode::P25 {
+            return Err(JsValue::from_str("push_imbe requires P25 mode"));
+        }
+        if frame.len() != 18 {
+            return Err(JsValue::from_str("P25 IMBE frames are 18 bytes (144 bits)"));
+        }
+        let mut v = VoiceFrame::empty(DvMode::P25, Codec::Imbe);
+        v.bits = 144;
+        v.data[..18].copy_from_slice(frame);
+        self.p25_tx
             .push(TxPayload::Voice(v))
             .map_err(|e| JsValue::from_str(&e.to_string()))
     }
@@ -288,7 +334,9 @@ impl Engine {
             DvMode::Ysf => {
                 let _ = self.ysf_tx.push(TxPayload::End);
             }
-            DvMode::P25 => {}
+            DvMode::P25 => {
+                let _ = self.p25_tx.push(TxPayload::End);
+            }
         }
     }
 
@@ -299,7 +347,7 @@ impl Engine {
             DvMode::Dmr => self.dmr_tx.is_idle(),
             DvMode::DStar => self.dstar_tx.is_idle(),
             DvMode::Ysf => self.ysf_tx.is_idle(),
-            DvMode::P25 => true,
+            DvMode::P25 => self.p25_tx.is_idle(),
         }
     }
 
@@ -324,14 +372,14 @@ impl Engine {
             DvMode::Dmr => self.dmr_rx.status(),
             DvMode::DStar => self.dstar_rx.status(),
             DvMode::Ysf => self.ysf_rx.status(),
-            DvMode::P25 => Default::default(),
+            DvMode::P25 => self.p25_rx.status(),
         };
         let tx = match self.mode {
             DvMode::M17 => self.m17_tx.status(),
             DvMode::Dmr => self.dmr_tx.status(),
             DvMode::DStar => self.dstar_tx.status(),
             DvMode::Ysf => self.ysf_tx.status(),
-            DvMode::P25 => Default::default(),
+            DvMode::P25 => self.p25_tx.status(),
         };
         format!(
             "{{\"mode\":\"{}\",\"synced\":{},\"slot\":{},\"levelDb\":{:.1},\"snrDb\":{:.1},\"lock\":{:.2},\"framesOk\":{},\"framesBad\":{},\"ber\":{:.5},\"inverted\":{},\"txKeyed\":{},\"txQueued\":{},\"txIdle\":{},\"clockMs\":{}}}",
@@ -359,6 +407,7 @@ impl Engine {
         self.dmr_tx.reset();
         self.dstar_tx.reset();
         self.ysf_tx.reset();
+        self.p25_tx.reset();
         self.events.clear();
     }
 }
@@ -369,6 +418,7 @@ impl Engine {
         self.dmr_rx.reset();
         self.dstar_rx.reset();
         self.ysf_rx.reset();
+        self.p25_rx.reset();
     }
 }
 
@@ -454,6 +504,7 @@ fn push_event_json(out: &mut String, ev: &RxEvent) {
                 Codec::Codec2_3200 => "codec2",
                 Codec::Ambe49 => "ambe49",
                 Codec::Ambe72 => "ambe72",
+                Codec::Imbe => "imbe",
                 Codec::Raw => "raw",
             });
             out.push_str(&format!(
@@ -543,6 +594,50 @@ impl Codec2Vocoder {
     }
 }
 
+/// P25 Phase 1 IMBE vocoder (144-bit wire frames, 160 samples per 20 ms).
+#[wasm_bindgen]
+pub struct P25Vocoder {
+    enc: P25Codec,
+    dec: P25Codec,
+}
+
+#[wasm_bindgen]
+impl P25Vocoder {
+    /// Create a P25 Phase 1 full-rate codec.
+    #[wasm_bindgen(constructor)]
+    pub fn new() -> P25Vocoder {
+        P25Vocoder {
+            enc: P25Codec::new(P25Rate::FullRate7200x4400),
+            dec: P25Codec::new(P25Rate::FullRate7200x4400),
+        }
+    }
+
+    /// Encode 160 PCM samples (8 kHz) into an 18-byte IMBE wire frame.
+    pub fn encode(&mut self, pcm: &[i16]) -> Result<Vec<u8>, JsValue> {
+        if pcm.len() < 160 {
+            return Err(JsValue::from_str("not enough PCM samples"));
+        }
+        self.enc
+            .encode_pcm(&pcm[..160])
+            .map_err(|e| JsValue::from_str(&format!("IMBE encode: {e}")))
+    }
+
+    /// Decode an 18-byte IMBE wire frame into 160 PCM samples.
+    pub fn decode(&mut self, frame: &[u8]) -> Result<Vec<i16>, JsValue> {
+        if frame.len() < 18 {
+            return Err(JsValue::from_str("not enough IMBE bits"));
+        }
+        self.dec
+            .decode_bits(&frame[..18])
+            .map_err(|e| JsValue::from_str(&format!("IMBE decode: {e}")))
+    }
+
+    /// Flush the encoder's one-frame lookahead (returns the last frame).
+    pub fn flush(&mut self) -> Vec<u8> {
+        self.enc.flush_encode().pop().unwrap_or_default()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -601,7 +696,7 @@ mod json_tests {
         out.clear();
         let mut v = VoiceFrame::empty(DvMode::M17, Codec::Codec2_3200);
         v.bits = 128;
-        v.data = [0xAB; 16];
+        v.data = [0xAB; 24];
         push_event_json(&mut out, &RxEvent::Voice(v));
         println!("VOICE {out}");
         out.clear();

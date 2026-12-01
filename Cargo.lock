@@ -3,6 +3,12 @@
 version = 3
 
 [[package]]
+name = "blip25-vocoder"
+version = "1.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "238b762e81060599a66f0a8eddc8817848c5320a8b0d7869ff808d59eef79726"
+
+[[package]]
 name = "bumpalo"
 version = "3.20.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -32,67 +38,78 @@ checksum = "3c3c8ba70382a99c0b5ebadf6ad50e7d98fb6eb9bcc4c0e30d422f6321798d99"
 
 [[package]]
 name = "dv8-ambe"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "cc",
 ]
 
 [[package]]
 name = "dv8-cli"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
+ "blip25-vocoder",
  "codec2",
  "dv8-ambe",
  "dv8-core",
  "dv8-dmr",
  "dv8-dstar",
  "dv8-m17",
+ "dv8-p25",
  "dv8-ysf",
  "hound",
 ]
 
 [[package]]
 name = "dv8-core"
-version = "0.3.0"
+version = "0.4.0"
 
 [[package]]
 name = "dv8-dmr"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "dv8-core",
 ]
 
 [[package]]
 name = "dv8-dstar"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "dv8-core",
 ]
 
 [[package]]
 name = "dv8-m17"
-version = "0.3.0"
+version = "0.4.0"
+dependencies = [
+ "dv8-core",
+]
+
+[[package]]
+name = "dv8-p25"
+version = "0.4.0"
 dependencies = [
  "dv8-core",
 ]
 
 [[package]]
 name = "dv8-wasm"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
+ "blip25-vocoder",
  "codec2",
  "dv8-ambe",
  "dv8-core",
  "dv8-dmr",
  "dv8-dstar",
  "dv8-m17",
+ "dv8-p25",
  "dv8-ysf",
  "wasm-bindgen",
 ]
 
 [[package]]
 name = "dv8-ysf"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "dv8-core",
 ]

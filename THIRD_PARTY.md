@@ -12,6 +12,14 @@
 - AMBE and AMBE+2 are patented by Digital Voice Systems, Inc. xombe is an
   independent reverse-engineered implementation, not a DVSI-licensed codec.
 
+## blip25-vocoder — P25 IMBE
+
+- Upstream: <https://github.com/openBLIP25/blip25-vocoder>
+- License: MIT; see its `PATENT_NOTICE.md` and `ATTRIBUTION.md`.
+- Used by `dv8-cli` and `dv8-wasm` for P25 Phase 1 full-rate IMBE
+  (18-byte wire frames with FEC, 160 samples per 20 ms).
+- Not used by `dv8-p25`; the mode crate treats IMBE as opaque 144-bit frames.
+
 ## Codec2 — M17 voice
 
 - Upstream C library: <https://github.com/drowe67/codec2> (LGPL-2.1)

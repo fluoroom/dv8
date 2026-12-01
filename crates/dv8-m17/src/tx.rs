@@ -194,7 +194,9 @@ impl Transmitter for M17Transmitter {
                     if self.queue.len() >= 32 {
                         self.queue.pop_front();
                     }
-                    self.queue.push_back(v.data);
+                    let mut data = [0u8; 16];
+                    data.copy_from_slice(&v.data[..16]);
+                    self.queue.push_back(data);
                 } else if v.bits as usize == 64 {
                     let mut half = [0u8; 8];
                     half.copy_from_slice(&v.data[..8]);
@@ -331,7 +333,7 @@ mod tests {
         let payload: [u8; 16] = core::array::from_fn(|i| (i as u8).wrapping_mul(7));
         let mut frame = VoiceFrame::empty(DvMode::M17, Codec::Codec2_3200);
         frame.bits = 128;
-        frame.data = payload;
+        frame.data[..16].copy_from_slice(&payload);
         tx.push(TxPayload::Voice(frame)).unwrap();
 
         let mut events = Vec::new();

@@ -1,6 +1,6 @@
 # dv8 — project state
 
-Snapshot: **2026-12-01**, version **0.3.0**. Repository: <https://github.com/fluoroom/dv8>.
+Snapshot: **2026-12-01**, version **0.4.0**. Repository: <https://github.com/fluoroom/dv8>.
 
 This document is the honest handover: what is implemented and verified, what is
 approximate, and what a next contributor should do first.
@@ -9,16 +9,16 @@ approximate, and what a next contributor should do first.
 
 dv8 is a working, tested, frontend-independent digital voice engine for the
 9600 baud / discriminator audio port of analog radios. It implements M17, DMR
-Tier II and D-STAR DV at the link/RF layer, with a shared 48 kHz DSP front end
-and a small web/CLI surface.
+Tier II, D-STAR DV, YSF and P25 Phase 1 at the link/RF layer, with a shared
+48 kHz DSP front end and a small web/CLI surface.
 
-* **122 automated tests pass** (`cargo test --workspace`), no hardware needed.
-* The **native CLI** round-trips all four modes end to end with real voice
+* **133 automated tests pass** (`cargo test --workspace`), no hardware needed.
+* The **native CLI** round-trips all five modes end to end with real voice
   (`dv8 selftest`: audio RMS 1.0k–5.1k), and `mod`/`demod` can encode and decode
-  AMBE voice to WAV.
-* The **browser build** self-tests all four modes from `file://` in Chrome
+  AMBE and IMBE voice to WAV.
+* The **browser build** self-tests all five modes from `file://` in Chrome
   (`dist/difem.html?selftest=1` → `data-selftest="pass"`), with decoded audio
-  (RMS 3.8k–5.2k) from the AMBE module exposed by the engine.
+  (RMS 2.4k–5.2k) from the AMBE and IMBE codecs exposed by the engine.
 * The wasm build needs no C toolchain (the AMBE module is prebuilt); native
   builds compile the vendored xombe C codec. No GPL code was copied into the
   engine.
@@ -157,14 +157,41 @@ terminator frame.
   writes decoded 8 kHz audio; `selftest` and `loopback` require audio RMS > 50.
 * Four crate tests cover both codec round-trips and the wasm asset.
 
+### P25 Phase 1 (C4FM / IMBE)
+
+Implemented:
+
+* 4800 sym/s C4FM, 2 bits/symbol, 9600 bps, raised-cosine α=0.2 pulse shaping
+  (the P25 transmit filter); hardware deviation calibration is pending;
+* 48-bit frame sync `55 75 F5 FF 77 FF`, 64-bit BCH(63,16) NID with NAC and
+  DUID, 216-byte LDU;
+* status-symbol interleaving at bits 70/71 and every 72 bits;
+* LDU1/LDU2: six Hamming(10,6) link-control chunks, RS(24,12)/RS(24,16) over
+  GF(64), and nine 18-byte IMBE wire frames per LDU;
+* transmitter: 240-byte 0x77 preamble, LDU1/LDU2 cadence, 18-byte TDU
+  terminator, NAC/source/destination/group LC;
+* receiver: sync, NID validation, IMBE extraction, LC-only call metadata, TDU
+  end event; after a valid LDU it locks to the fixed 864-symbol cadence instead
+  of re-correlating each sync, which fixed dropped LDUs;
+* blip25-vocoder supplies the IMBE codec in `dv8-wasm` (as `P25Vocoder`),
+  `dv8-cli` and the page; the mode crate only handles 144-bit frames.
+
+Golden checks: exact 216-byte LDU1 and LDU2 frames generated with MMDVMHost
+(NID, RS/Hamming LC, status layout) and a TX→RX header + 9-voice-frame loopback
+per LDU.
+
+Not done: HDU, TSDU/PDU/CSBK, trunking, encryption, RS error correction of the
+LC (clean frames only), P25 Phase 2, and auto mode detection.
+
 ### WebAssembly and CLI
 
 * `dv8-wasm` exposes `Engine` (mode switching, per-mode configuration, key,
-  push Codec2/AMBE, `pull_tx`, `process_rx`, JSON `poll`/`status`),
-  `Codec2Vocoder` (3200 encode/decode), and `Engine::ambe_wasm()` returning the
+  push Codec2/AMBE/IMBE, `pull_tx`, `process_rx`, JSON `poll`/`status`),
+  `Codec2Vocoder`, `P25Vocoder`, and `Engine::ambe_wasm()` returning the
   standalone xombe module bytes.
 * `dv8-cli` exposes `selftest`, `mod` (WAV with encoded voice), `demod` (WAV,
-  optional `--voice-out` 8 kHz voice) and `loopback` (RMS-checked).
+  optional `--voice-out` 8 kHz voice) and `loopback` (RMS-checked) for all five
+  modes.
 * Both use the same crates as any future frontend.
 
 ## 3. Verification method
@@ -181,7 +208,7 @@ Tests are split by layer:
 * **unit** — tables, CRCs, FEC round-trips, golden frames;
 * **integration** — modulated audio through the real receive chain with
   fractional timing offset, DC, gain and noise;
-* **end-to-end** — transmitter → receiver for all four modes (Rust, CLI and
+* **end-to-end** — transmitter → receiver for all five modes (Rust, CLI and
   browser).
 
 The browser self-test runs the wasm build inside the actual offline HTML file in
@@ -202,8 +229,8 @@ headless Chrome, which is the strongest available check without radios.
 4. **M17 LSF is sent once per over.** Late joiners need six stream frames to
    rebuild it from LICH; there is no periodic LSF repetition yet.
 5. **Voice modes have no CRC.** M17 stream payloads and DMR/D-STAR/YSF AMBE
-   frames are protected only by their FEC; a false sync can emit garbage voice
-   frames.
+   and P25 IMBE frames are protected only by their FEC; a false sync can emit
+   garbage voice frames.
    FEC/CRC validation exists for call control but not for voice content. The sync
    thresholds are deliberately conservative but not perfect.
 6. **Timing lock metric is unreliable** (it reads near zero even when the modem
@@ -216,6 +243,9 @@ headless Chrome, which is the strongest available check without radios.
 9. **Performance is designed-in but not benchmarked** against a formal target.
    The DSP is O(taps/sample), allocation-free and runs comfortably faster than
    real time in release; no SIMD optimisation has been done.
+10. **P25 is Phase 1 conventional only.** No HDU, TSDU/PDU/CSBK, trunking,
+    encryption, LC Reed-Solomon correction or Phase 2; the exact filter and
+    deviation match still need a hardware check.
 
 ## 5. Next steps (in order)
 
@@ -236,9 +266,12 @@ headless Chrome, which is the strongest available check without radios.
 7. **AMBE follow-up**: xombe is integrated natively in the CLI and exposed to
    wasm. A DVSI-licensed codec or dongle backend can replace it behind the same
    `dv8-ambe` API.
-8. **P25 Phase 1** as a new mode crate (the 4800 sym/s 4FSK modem and sync
-   machinery already exist).
-9. **Performance**: SIMD-friendly inner loops, benchmark harness, optional
+8. **P25 completeness**: HDU, TSDU/PDU/CSBK, RS correction, trunking,
+   encryption signalling and Phase 2 (TDMA/AMBE+2).
+9. **Auto mode detection**: a lightweight per-mode sync search on the same
+   discriminator stream, then hand off to the matching receiver; P25's 48-bit
+   sync and the M17/DMR/YSF patterns are already isolated.
+10. **Performance**: SIMD-friendly inner loops, benchmark harness, optional
    `no_std` core for embedded frontends.
 
 ## 6. Repository layout
@@ -251,7 +284,8 @@ crates/
   dv8-dstar/  D-STAR mode
   dv8-ysf/    Yaesu System Fusion (C4FM) mode
   dv8-ambe/   xombe AMBE/AMBE+2 codec + vendored C + ambe.wasm
-  dv8-wasm/   wasm-bindgen API + Codec2 3200 + AMBE bytes
+  dv8-p25/    P25 Phase 1 C4FM/NID/LDU/LC mode
+  dv8-wasm/   wasm-bindgen API + Codec2 + AMBE bytes + P25 IMBE
   dv8-cli/    native binary (voice-capable)
 ```
 
@@ -270,6 +304,8 @@ snapshot. `cargo clippy --workspace` reports only stylistic lints (range loops,
   reverse-engineered implementation; its MIT license and provenance are in
   `crates/dv8-ambe/vendor/xombe/LICENSE` and `THIRD_PARTY.md`. It is not DVSI-licensed
   and is not covered by the dv8 MIT/Apache grant.
+* blip25-vocoder (MIT) supplies P25 IMBE encode/decode to the frontends; see its
+  patent notice. The mode crate has no vocoder dependency.
 * Protocol constants are facts. Reference implementations were read for
   verification; no GPL code, tables or comments were copied. Each mode's tests
   contain independently generated golden vectors.

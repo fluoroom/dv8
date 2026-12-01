@@ -80,6 +80,9 @@ pub enum Codec {
     Ambe49,
     /// AMBE+2 as carried by D-STAR: 72 bits (9 bytes) per 20 ms frame.
     Ambe72,
+    /// IMBE as carried by P25 Phase 1: 144 bits (18 bytes) per 20 ms frame,
+    /// FEC included.
+    Imbe,
     /// Opaque payload, no vocoder interpretation.
     Raw,
 }
@@ -91,6 +94,7 @@ impl Codec {
             Self::Codec2_3200 => 64,
             Self::Ambe49 => 49,
             Self::Ambe72 => 72,
+            Self::Imbe => 144,
             Self::Raw => 0,
         }
     }
@@ -101,6 +105,7 @@ impl Codec {
             Self::Codec2_3200 => 8,
             Self::Ambe49 => 7, // 49 bits padded to 56
             Self::Ambe72 => 9,
+            Self::Imbe => 18,
             Self::Raw => 0,
         }
     }
@@ -111,6 +116,7 @@ impl Codec {
             Self::Codec2_3200 => "Codec2 3200",
             Self::Ambe49 => "AMBE+2 (DMR 49-bit)",
             Self::Ambe72 => "AMBE+2 (D-STAR 72-bit)",
+            Self::Imbe => "IMBE (P25 144-bit)",
             Self::Raw => "raw",
         }
     }
@@ -376,7 +382,7 @@ pub struct VoiceFrame {
     /// Valid bits in `data`.
     pub bits: u16,
     /// Payload, MSB-first.
-    pub data: [u8; 16],
+    pub data: [u8; 24],
     /// Soft confidence 0..1 (1 = perfectly consistent with the constellation).
     pub confidence: f32,
 }
@@ -390,7 +396,7 @@ impl VoiceFrame {
             codec,
             seq: 0,
             bits: 0,
-            data: [0; 16],
+            data: [0; 24],
             confidence: 0.0,
         }
     }
@@ -576,13 +582,13 @@ pub fn voice_frame(
     if bits as usize > MAX_VOICE_BITS {
         return Err(DvError::PayloadTooLarge);
     }
-    if data.len() > 16 {
+    if data.len() > 24 {
         return Err(DvError::BufferTooSmall);
     }
     if bits > 0 && data.len() < ((bits as usize) + 7) / 8 {
         return Err(DvError::BadPayloadSize);
     }
-    let mut buf = [0u8; 16];
+    let mut buf = [0u8; 24];
     buf[..data.len()].copy_from_slice(data);
     Ok(VoiceFrame {
         mode,

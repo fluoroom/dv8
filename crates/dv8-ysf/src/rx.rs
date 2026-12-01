@@ -138,7 +138,7 @@ impl YsfReceiver {
                 }
                 for vf in frame::split_ambe(&voice) {
                     self.seq = self.seq.wrapping_add(1);
-                    let mut data = [0u8; 16];
+                    let mut data = [0u8; 24];
                     data[..9].copy_from_slice(&vf);
                     events.push(RxEvent::Voice(VoiceFrame {
                         mode: DvMode::Ysf,

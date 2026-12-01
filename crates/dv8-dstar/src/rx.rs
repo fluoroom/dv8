@@ -175,7 +175,7 @@ impl DStarReceiver {
             return;
         }
         self.seq = self.seq.wrapping_add(1);
-        let mut data = [0u8; 16];
+        let mut data = [0u8; 24];
         data[..9].copy_from_slice(&voice);
         events.push(RxEvent::Voice(VoiceFrame {
             mode: DvMode::DStar,

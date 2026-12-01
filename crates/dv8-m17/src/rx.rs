@@ -194,8 +194,8 @@ impl M17Receiver {
     fn emit_stream(&mut self, s: &frame::StreamFrame, events: &mut Vec<RxEvent>) {
         let voice = self.lsf.map(|l| l.is_voice()).unwrap_or(true);
         if voice {
-            let mut data = [0u8; 16];
-            data.copy_from_slice(&s.payload);
+            let mut data = [0u8; 24];
+            data[..16].copy_from_slice(&s.payload);
             events.push(RxEvent::Voice(VoiceFrame {
                 mode: DvMode::M17,
                 slot: 0,
