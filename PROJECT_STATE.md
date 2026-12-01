@@ -198,8 +198,9 @@ crates/
   dv8-cli/    native binary
 ```
 
-`cargo fmt --all` and `cargo clippy --workspace` are expected to be clean; the
-workspace has no build warnings at this snapshot.
+`cargo fmt --all` is clean and `cargo build --workspace` has no warnings at this
+snapshot. `cargo clippy --workspace` reports only stylistic lints (range loops,
+`div_ceil`, `Default` suggestions); there are no correctness warnings.
 
 ## 7. Licensing and provenance
 
