@@ -53,6 +53,7 @@ exchange opaque voice bits.
 | `dv8-ysf` | YSF/C4FM frames, FICH, CSD, V/D Mode 1 voice, receiver, transmitter |
 | `dv8-ambe` | xombe-based AMBE/AMBE+2 encoder/decoder (DMR/YSF 2450, D-STAR 2400) |
 | `dv8-p25` | P25 Phase 1 C4FM link layer: sync/NID, LDU1/2, LC FEC, IMBE frames, TDU |
+| `dv8-scan` | automatic RX mode detection across the five receivers |
 | `dv8-wasm` | `wasm-bindgen` API, Codec2 + AMBE module + blip25 IMBE for browsers |
 | `dv8-cli` | native `dv8`: selftest, WAV modulate/demodulate with voice, loopback |
 
@@ -109,10 +110,12 @@ await wasm_bindgen({ module_or_path: wasmBytes });
 const engine = new wasm_bindgen.Engine();
 const codec2 = new wasm_bindgen.Codec2Vocoder();   // M17 voice
 
-engine.set_mode('m17');                            // 'm17' | 'dmr' | 'dstar' | 'ysf' | 'p25'
+engine.set_mode('m17');                            // 'm17' | 'dmr' | 'dstar' | 'ysf' | 'p25' | 'auto'
 engine.configure_m17('N0CALL', '@ALL', 5, 'hello');
 // engine.configure_ysf('N0CALL', 'ALL', 0);       // YSF source/dest/DG-ID
 // engine.configure_p25(0x293, 0x123456, 0x789A, true); // NAC, src, dst, group
+// set_mode('auto') feeds all five receivers; status().detected names the one
+// that locked, and PTT uses it.
 engine.set_tx_gain(0.5);
 
 // AMBE frontends get the prebuilt standalone module from the engine:
@@ -191,10 +194,42 @@ The suite includes:
   plus TX→RX header + voice;
 * P25 golden LDU1/LDU2 frames (NID BCH, RS(24,12)/(24,16), Hamming(10,6),
   link control and status-symbol layout) generated with MMDVMHost, plus a
-  TX→RX header + 9-frame voice loopback.
+  TX→RX header + 9-frame voice loopback;
+* automatic RX detection locks each of the five synthesized mode signals in
+  `dv8-scan`; the CLI detects all five from WAVs and the page detects DMR in
+  its self-test.
 
 The browser build is self-tested end to end in Chrome from `file://`; see
 `../difem` for the page and its build script.
+
+## Automatic RX mode detection
+
+`dv8-scan::ModeScanner` feeds the same discriminator audio to all five mode
+receivers. Validated headers dominate the score, with sync/data/voice as weak
+secondary evidence; the scanner locks when one mode leads clearly and keeps
+feeding every receiver so it can switch when the signal does. Forwarded events
+belong only to the selected mode.
+
+From the engine:
+
+```js
+engine.set_mode('auto');
+const st = JSON.parse(engine.status());
+if (st.detected) {
+  // PTT now uses st.detected; st.mode is the detected mode or "AUTO"
+}
+```
+
+The CLI can scan a WAV:
+
+```bash
+dv8 demod --mode auto --in capture.wav --voice-out voice.wav
+```
+
+The page has an **AUTO** tab: RX detection is continuous, and PTT uses the
+last-detected mode. Configure each mode in its own tab first; AUTO applies all
+saved configurations at once. This is heuristic detection, not a parallel
+multi-mode decoder: a false header can still win a weak-signal contest.
 
 ## Building wasm
 
@@ -211,7 +246,7 @@ through `cc`. The wasm build does not need one — `crates/dv8-ambe/ambe.wasm` i
 prebuilt and committed; rebuild it from the vendored sources with
 `crates/dv8-ambe/build-wasm.sh` (Docker + emsdk).
 
-`wasm-opt -O3` from Binaryen is optional but recommended (≈730 KB after
+`wasm-opt -O3` from Binaryen is optional but recommended (≈734 KB after
 optimisation, including the embedded AMBE module and the blip25 IMBE codec).
 
 ## Legal

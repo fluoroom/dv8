@@ -21,6 +21,7 @@ use dv8_dmr::{DmrConfig, DmrReceiver, DmrTransmitter};
 use dv8_dstar::{DStarConfig, DStarReceiver, DStarTransmitter};
 use dv8_m17::{M17Config, M17Receiver, M17Transmitter};
 use dv8_p25::{P25Config, P25Receiver, P25Transmitter};
+use dv8_scan::ModeScanner;
 use dv8_ysf::{YsfConfig, YsfReceiver, YsfTransmitter};
 use wasm_bindgen::prelude::*;
 
@@ -41,6 +42,8 @@ pub struct Engine {
     ysf_tx: YsfTransmitter,
     p25_rx: P25Receiver,
     p25_tx: P25Transmitter,
+    scanner: ModeScanner,
+    auto: bool,
     events: Vec<RxEvent>,
     sample_clock: u64,
     rx_enabled: bool,
@@ -69,6 +72,8 @@ impl Engine {
             ysf_tx: YsfTransmitter::new(YsfConfig::default()),
             p25_rx: P25Receiver::new(),
             p25_tx: P25Transmitter::new(P25Config::default()),
+            scanner: ModeScanner::new(),
+            auto: false,
             events: Vec::with_capacity(MAX_EVENTS),
             sample_clock: 0,
             rx_enabled: true,
@@ -87,7 +92,17 @@ impl Engine {
 
     /// Select the active mode: `m17`, `dmr` or `dstar`.
     pub fn set_mode(&mut self, mode: &str) -> Result<(), JsValue> {
+        if mode.eq_ignore_ascii_case("auto") {
+            self.auto = true;
+            self.scanner.reset();
+            self.events.clear();
+            return Ok(());
+        }
         let m = DvMode::parse(mode).ok_or_else(|| JsValue::from_str("unknown mode"))?;
+        if self.auto {
+            self.auto = false;
+            self.scanner.reset();
+        }
         if m != self.mode {
             self.mode = m;
             self.events.clear();
@@ -217,6 +232,18 @@ impl Engine {
     pub fn process_rx(&mut self, input: &[f32]) {
         self.sample_clock = self.sample_clock.wrapping_add(input.len() as u64);
         if !self.rx_enabled {
+            return;
+        }
+        if self.auto {
+            let evs = self.scanner.process(input);
+            self.events.extend(evs);
+            if let Some(m) = self.scanner.detected() {
+                self.mode = m;
+            }
+            if self.events.len() > MAX_EVENTS {
+                let excess = self.events.len() - MAX_EVENTS;
+                self.events.drain(..excess);
+            }
             return;
         }
         let events = &mut self.events;
@@ -367,12 +394,22 @@ impl Engine {
 
     /// Current receiver/transmitter status as JSON.
     pub fn status(&self) -> String {
-        let st = match self.mode {
-            DvMode::M17 => self.m17_rx.status(),
-            DvMode::Dmr => self.dmr_rx.status(),
-            DvMode::DStar => self.dstar_rx.status(),
-            DvMode::Ysf => self.ysf_rx.status(),
-            DvMode::P25 => self.p25_rx.status(),
+        let detected = if self.auto {
+            self.scanner.detected()
+        } else {
+            None
+        };
+        let status_mode = detected.unwrap_or(self.mode);
+        let st = if self.auto {
+            self.scanner.receiver_status(status_mode)
+        } else {
+            match self.mode {
+                DvMode::M17 => self.m17_rx.status(),
+                DvMode::Dmr => self.dmr_rx.status(),
+                DvMode::DStar => self.dstar_rx.status(),
+                DvMode::Ysf => self.ysf_rx.status(),
+                DvMode::P25 => self.p25_rx.status(),
+            }
         };
         let tx = match self.mode {
             DvMode::M17 => self.m17_tx.status(),
@@ -381,9 +418,17 @@ impl Engine {
             DvMode::Ysf => self.ysf_tx.status(),
             DvMode::P25 => self.p25_tx.status(),
         };
+        let mode_name = if self.auto {
+            detected.map(|m| m.name()).unwrap_or("AUTO")
+        } else {
+            self.mode.name()
+        };
+        let detected_name = detected.map(|m| m.name()).unwrap_or("");
         format!(
-            "{{\"mode\":\"{}\",\"synced\":{},\"slot\":{},\"levelDb\":{:.1},\"snrDb\":{:.1},\"lock\":{:.2},\"framesOk\":{},\"framesBad\":{},\"ber\":{:.5},\"inverted\":{},\"txKeyed\":{},\"txQueued\":{},\"txIdle\":{},\"clockMs\":{}}}",
-            self.mode.name(),
+            "{{\"mode\":\"{}\",\"auto\":{},\"detected\":\"{}\",\"synced\":{},\"slot\":{},\"levelDb\":{:.1},\"snrDb\":{:.1},\"lock\":{:.2},\"framesOk\":{},\"framesBad\":{},\"ber\":{:.5},\"inverted\":{},\"txKeyed\":{},\"txQueued\":{},\"txIdle\":{},\"clockMs\":{}}}",
+            mode_name,
+            self.auto,
+            detected_name,
             st.synced,
             st.slot,
             st.level_db,
@@ -419,6 +464,7 @@ impl Engine {
         self.dstar_rx.reset();
         self.ysf_rx.reset();
         self.p25_rx.reset();
+        self.scanner.reset();
     }
 }
 

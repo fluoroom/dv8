@@ -23,6 +23,7 @@ use dv8_dmr::{DmrConfig, DmrReceiver, DmrTransmitter};
 use dv8_dstar::{DStarConfig, DStarReceiver, DStarTransmitter};
 use dv8_m17::{M17Config, M17Receiver, M17Transmitter};
 use dv8_p25::{P25Config, P25Receiver, P25Transmitter};
+use dv8_scan::ModeScanner;
 use dv8_ysf::{YsfConfig, YsfReceiver, YsfTransmitter};
 
 fn ambe_codec(mode: DvMode) -> AmbeCodec {
@@ -97,7 +98,7 @@ fn usage() {
          usage:\n\
          \x20 dv8 selftest\n\
          \x20 dv8 mod --mode m17|dmr|dstar|ysf|p25 --out FILE.wav [--seconds N] [--gain 0..1]\n\
-         \x20 dv8 demod --mode m17|dmr|dstar|ysf|p25 --in FILE.wav [--voice-out FILE.wav] [--verbose]\n\
+         \x20 dv8 demod --mode m17|dmr|dstar|ysf|p25|auto --in FILE.wav [--voice-out FILE.wav] [--verbose]\n\
          \x20 dv8 loopback --mode m17|dmr|dstar|ysf|p25 [--seconds N]\n",
         env!("CARGO_PKG_VERSION")
     );
@@ -566,7 +567,9 @@ fn write_wav_i16(path: &str, samples: &[i16], sample_rate: u32) -> Result<(), St
 // ------------------------------------------------------------------ demodulate
 
 fn cmd_demod(args: &[String]) -> Result<(), String> {
-    let mode = parse_mode(args);
+    let mode_name = parse_opt(args, "--mode").unwrap_or("m17");
+    let auto = mode_name.eq_ignore_ascii_case("auto");
+    let mode = if auto { DvMode::M17 } else { parse_mode(args) };
     let input = parse_opt(args, "--in").ok_or("--in is required")?;
     let verbose = has_flag(args, "--verbose");
     let mut reader = hound::WavReader::open(input).map_err(|e| e.to_string())?;
@@ -593,6 +596,35 @@ fn cmd_demod(args: &[String]) -> Result<(), String> {
         samples = samples.chunks(ch).map(|c| c[0]).collect();
     }
 
+    if auto {
+        let mut scanner = ModeScanner::new();
+        let mut events: Vec<RxEvent> = Vec::new();
+        for chunk in samples.chunks(960) {
+            events.extend(scanner.process(chunk));
+        }
+        let detected = scanner.detected();
+        println!("auto: detected {:?}", detected);
+        if verbose {
+            for e in &events {
+                println!("{e:?}");
+            }
+        }
+        let Some(detected) = detected else {
+            println!("auto: no mode locked");
+            return Ok(());
+        };
+        let pcm = decode_voice_events(detected, &events);
+        println!(
+            "voice audio: {} samples at 8 kHz, RMS {:.0}",
+            pcm.len(),
+            pcm_rms(&pcm)
+        );
+        if let Some(path) = parse_opt(args, "--voice-out") {
+            write_wav_i16(path, &pcm, 8_000)?;
+            println!("wrote decoded voice to {path}");
+        }
+        return Ok(());
+    }
     let mut events: Vec<RxEvent> = Vec::new();
     match mode {
         DvMode::M17 => {

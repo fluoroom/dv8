@@ -1,6 +1,6 @@
 # dv8 — project state
 
-Snapshot: **2026-12-01**, version **0.4.0**. Repository: <https://github.com/fluoroom/dv8>.
+Snapshot: **2026-12-01**, version **0.5.0**. Repository: <https://github.com/fluoroom/dv8>.
 
 This document is the honest handover: what is implemented and verified, what is
 approximate, and what a next contributor should do first.
@@ -12,13 +12,16 @@ dv8 is a working, tested, frontend-independent digital voice engine for the
 Tier II, D-STAR DV, YSF and P25 Phase 1 at the link/RF layer, with a shared
 48 kHz DSP front end and a small web/CLI surface.
 
-* **133 automated tests pass** (`cargo test --workspace`), no hardware needed.
+* **134 automated tests pass** (`cargo test --workspace`), no hardware needed.
 * The **native CLI** round-trips all five modes end to end with real voice
   (`dv8 selftest`: audio RMS 1.0k–5.1k), and `mod`/`demod` can encode and decode
   AMBE and IMBE voice to WAV.
 * The **browser build** self-tests all five modes from `file://` in Chrome
   (`dist/difem.html?selftest=1` → `data-selftest="pass"`), with decoded audio
-  (RMS 2.4k–5.2k) from the AMBE and IMBE codecs exposed by the engine.
+  (RMS 2.4k–5.2k) from the AMBE and IMBE codecs exposed by the engine; the same
+  self-test auto-detects a DMR signal with `dv8-scan`.
+* **AUTO RX** runs all five receivers on the same discriminator audio, locks on
+  validated headers and follows the detected mode for TX.
 * The wasm build needs no C toolchain (the AMBE module is prebuilt); native
   builds compile the vendored xombe C codec. No GPL code was copied into the
   engine.
@@ -181,17 +184,36 @@ Golden checks: exact 216-byte LDU1 and LDU2 frames generated with MMDVMHost
 per LDU.
 
 Not done: HDU, TSDU/PDU/CSBK, trunking, encryption, RS error correction of the
-LC (clean frames only), P25 Phase 2, and auto mode detection.
+LC (clean frames only) and P25 Phase 2.
+
+### Automatic RX mode detection (`dv8-scan`)
+
+Implemented:
+
+* a `ModeScanner` that feeds the same 48 kHz audio to M17, DMR, D-STAR, YSF and
+  P25 receivers simultaneously;
+* header-weighted scoring (validated headers 10, P25/DMR/YSF/D-STAR; M17's
+  16-bit sync weighted lower), with sync/data/voice as secondary evidence;
+* lock when one mode leads clearly, continuous re-evaluation and mode switch;
+* only the selected mode's events are forwarded to the frontend;
+* the engine's `set_mode('auto')` and `status()` JSON (`auto`, `detected`) let
+  PTT follow the detected mode; the CLI has `demod --mode auto`; the page has an
+  AUTO tab and applies all saved mode configurations.
+
+Tests: `dv8-scan` synthesizes a transmission in each of the five modes and
+asserts the scanner locks onto it; the CLI detects all five from WAVs; the page
+self-test detects DMR. This is heuristic detection: on a weak signal a false
+header can still win, and a real radio bench is still required.
 
 ### WebAssembly and CLI
 
-* `dv8-wasm` exposes `Engine` (mode switching, per-mode configuration, key,
-  push Codec2/AMBE/IMBE, `pull_tx`, `process_rx`, JSON `poll`/`status`),
-  `Codec2Vocoder`, `P25Vocoder`, and `Engine::ambe_wasm()` returning the
-  standalone xombe module bytes.
+* `dv8-wasm` exposes `Engine` (mode switching including `auto`, per-mode
+  configuration, key, push Codec2/AMBE/IMBE, `pull_tx`, `process_rx`, JSON
+  `poll`/`status`), `Codec2Vocoder`, `P25Vocoder`, and `Engine::ambe_wasm()`
+  returning the standalone xombe module bytes.
 * `dv8-cli` exposes `selftest`, `mod` (WAV with encoded voice), `demod` (WAV,
-  optional `--voice-out` 8 kHz voice) and `loopback` (RMS-checked) for all five
-  modes.
+  optional `--voice-out` 8 kHz voice, and `--mode auto` for scanner-driven
+  decode) and `loopback` (RMS-checked) for all five modes.
 * Both use the same crates as any future frontend.
 
 ## 3. Verification method
@@ -243,7 +265,10 @@ headless Chrome, which is the strongest available check without radios.
 9. **Performance is designed-in but not benchmarked** against a formal target.
    The DSP is O(taps/sample), allocation-free and runs comfortably faster than
    real time in release; no SIMD optimisation has been done.
-10. **P25 is Phase 1 conventional only.** No HDU, TSDU/PDU/CSBK, trunking,
+10. **AUTO detection is heuristic.** It can lock late, switch on a false
+    header, and adds five parallel receivers' CPU cost. There is no
+    simultaneous multi-mode decode.
+11. **P25 is Phase 1 conventional only.** No HDU, TSDU/PDU/CSBK, trunking,
     encryption, LC Reed-Solomon correction or Phase 2; the exact filter and
     deviation match still need a hardware check.
 
@@ -268,9 +293,8 @@ headless Chrome, which is the strongest available check without radios.
    `dv8-ambe` API.
 8. **P25 completeness**: HDU, TSDU/PDU/CSBK, RS correction, trunking,
    encryption signalling and Phase 2 (TDMA/AMBE+2).
-9. **Auto mode detection**: a lightweight per-mode sync search on the same
-   discriminator stream, then hand off to the matching receiver; P25's 48-bit
-   sync and the M17/DMR/YSF patterns are already isolated.
+9. **AUTO robustness**: tune the score weights and lock hysteresis against real
+   captures, and add a confidence/evidence display for the selected mode.
 10. **Performance**: SIMD-friendly inner loops, benchmark harness, optional
    `no_std` core for embedded frontends.
 
@@ -285,6 +309,7 @@ crates/
   dv8-ysf/    Yaesu System Fusion (C4FM) mode
   dv8-ambe/   xombe AMBE/AMBE+2 codec + vendored C + ambe.wasm
   dv8-p25/    P25 Phase 1 C4FM/NID/LDU/LC mode
+  dv8-scan/   automatic RX mode scanner
   dv8-wasm/   wasm-bindgen API + Codec2 + AMBE bytes + P25 IMBE
   dv8-cli/    native binary (voice-capable)
 ```

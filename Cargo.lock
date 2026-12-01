@@ -38,14 +38,14 @@ checksum = "3c3c8ba70382a99c0b5ebadf6ad50e7d98fb6eb9bcc4c0e30d422f6321798d99"
 
 [[package]]
 name = "dv8-ambe"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "cc",
 ]
 
 [[package]]
 name = "dv8-cli"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "blip25-vocoder",
  "codec2",
@@ -55,45 +55,58 @@ dependencies = [
  "dv8-dstar",
  "dv8-m17",
  "dv8-p25",
+ "dv8-scan",
  "dv8-ysf",
  "hound",
 ]
 
 [[package]]
 name = "dv8-core"
-version = "0.4.0"
+version = "0.5.0"
 
 [[package]]
 name = "dv8-dmr"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "dv8-core",
 ]
 
 [[package]]
 name = "dv8-dstar"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "dv8-core",
 ]
 
 [[package]]
 name = "dv8-m17"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "dv8-core",
 ]
 
 [[package]]
 name = "dv8-p25"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "dv8-core",
 ]
 
 [[package]]
+name = "dv8-scan"
+version = "0.5.0"
+dependencies = [
+ "dv8-core",
+ "dv8-dmr",
+ "dv8-dstar",
+ "dv8-m17",
+ "dv8-p25",
+ "dv8-ysf",
+]
+
+[[package]]
 name = "dv8-wasm"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "blip25-vocoder",
  "codec2",
@@ -103,13 +116,14 @@ dependencies = [
  "dv8-dstar",
  "dv8-m17",
  "dv8-p25",
+ "dv8-scan",
  "dv8-ysf",
  "wasm-bindgen",
 ]
 
 [[package]]
 name = "dv8-ysf"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "dv8-core",
 ]

@@ -1,0 +1,17 @@
+[package]
+name = "dv8-scan"
+description = "Automatic RX mode detection across the dv8 mode receivers"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+[dependencies]
+dv8-core = { path = "../dv8-core" }
+dv8-m17 = { path = "../dv8-m17" }
+dv8-dmr = { path = "../dv8-dmr" }
+dv8-dstar = { path = "../dv8-dstar" }
+dv8-ysf = { path = "../dv8-ysf" }
+dv8-p25 = { path = "../dv8-p25" }

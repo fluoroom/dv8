@@ -19,6 +19,7 @@ dv8-dstar = { path = "../dv8-dstar" }
 dv8-ysf = { path = "../dv8-ysf" }
 dv8-ambe = { path = "../dv8-ambe" }
 dv8-p25 = { path = "../dv8-p25" }
+dv8-scan = { path = "../dv8-scan" }
 blip25-vocoder = "1.1"
 codec2 = "0.3"
 wasm-bindgen = "=0.2.130"
