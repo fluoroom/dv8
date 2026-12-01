@@ -1,0 +1,206 @@
+# dv8 — a reusable digital voice engine
+
+**dv8 is a standalone, frontend-agnostic digital voice engine for analog radios.**
+It takes the demodulated audio from a radio's 9600 baud / discriminator port,
+recovers M17, DMR or D-STAR, and turns payloads back into a waveform for the
+radio's modulator input. It is **not an SDR engine**: there is no IQ stream and
+no carrier recovery. The radio does the FM; dv8 does the data.
+
+The engine is deliberately independent of any page, CLI or application so that
+other frontends can reuse it — including frontends written by other people,
+with different vocoders and different hardware.
+
+```
+         radio discriminator out ──► 48 kHz f32 ──► dv8 Receiver ──► RxEvent
+         radio modulator in      ◄── 48 kHz f32 ◄── dv8 Transmitter ◄── TxPayload
+```
+
+* Rust 2021, `#![forbid(unsafe_code)]`, no C dependencies.
+* Streaming push/pull API: no callbacks, no hidden threads, no realtime
+  assumption inside the engine.
+* Hot paths are allocation-free; the caller owns the audio and event buffers.
+* Vocoders are **outside** the mode crates. Voice payloads are opaque bits, so a
+  frontend can plug in Codec2, a DVSI dongle, captured AMBE frames, or nothing.
+
+## Status
+
+| Mode | RX | TX | Voice codec | Notes |
+|---|---|---|---|---|
+| **M17** | full | full | Codec2 3200 (open) | LSF, stream, FEC, LICH, superframe, preamble/EoT |
+| **DMR** | voice + call control | voice + VLC header + terminator | AMBE+2 (opaque) | BPTC/RS/SLOT FEC, MS/BS sync; CACH/EMB/CSBK pending |
+| **D-STAR** | header + voice + slow data | header + voice + slow data + EOT | AMBE+2 (opaque) | K=3 FEC, 24×28 interleave, PN, CRC-16/X-25 |
+| **P25** | — | — | — | not implemented; the modem is ready for a mode crate |
+
+M17 is the only mode with a complete open voice chain. DMR and D-STAR transmit
+fully valid framing, colour code / IDs / callsigns and the canonical silence
+frames, and can replay imported 72-bit AMBE codewords; they do **not** contain an
+AMBE encoder or decoder. See [Legal](#legal).
+
+## Crates
+
+| Crate | Purpose |
+|---|---|
+| `dv8-core` | traits, events, DSP (RRC/Gaussian, polyphase filtering, timing recovery), CRC/LFSR/interleaving |
+| `dv8-m17` | M17 2.1.1 link layer, FEC, LSF, receiver, transmitter |
+| `dv8-dmr` | DMR Tier II bursts, BPTC(196,96), RS(12,9), full LC, receiver, transmitter |
+| `dv8-dstar` | D-STAR DV header, K=3 FEC, PN, voice/slow frames, receiver, transmitter |
+| `dv8-wasm` | `wasm-bindgen` API + Codec2 3200 vocoder for browsers |
+| `dv8-cli` | native `dv8` binary: selftest, WAV modulate/demodulate, loopback |
+
+No mode crate depends on another mode crate, and no mode crate depends on a
+vocoder.
+
+## Using the engine from Rust
+
+```rust
+use dv8_core::{Receiver, Transmitter};
+use dv8_m17::{M17Config, M17Receiver, M17Transmitter};
+
+let mut rx = M17Receiver::new();
+let mut events = Vec::new();
+// feed arbitrary sized blocks of 48 kHz discriminator audio
+rx.process(&samples, &mut events);
+for event in events.drain(..) {
+    // Header(LinkSetup), Voice { 16-byte payload }, End, Sync, ...
+}
+
+let mut tx = M17Transmitter::new(M17Config::default());
+tx.key(true);
+tx.push(/* TxPayload::Voice with a 16-byte M17 payload */)?;
+let mut audio = vec![0.0; 960];
+tx.pull(&mut audio);          // exactly 20 ms of modulator audio
+```
+
+A frontend only has to implement the small traits in `dv8_core::traits`
+(`AudioSource`, `AudioSink`, `Ptt`) or call the wasm API. The receivers implement
+`Receiver`, the transmitters implement `Transmitter`; both expose a `status()`
+snapshot for meters and logging.
+
+### Frontend rules that keep the engine reusable
+
+1. **The engine owns no hardware.** Audio and PTT are traits/JS calls supplied by
+   the frontend. This is why the same code runs in Chrome, the CLI, and could run
+   on embedded Linux.
+2. **48 kHz mono `f32` is the only audio format.** Resampling and device
+   negotiation belong to the frontend.
+3. **Voice bits are opaque.** M17 stream payloads are 16 bytes (two Codec2
+   frames); DMR/D-STAR voice is 72 bits (9 bytes). The mode layer never inspects
+   the codec.
+4. **No allocation in the audio path.** Push into caller-provided buffers; drain
+   events into a caller-provided `Vec`.
+
+## WebAssembly API
+
+`dv8-wasm` is built for `wasm32-unknown-unknown` and exported with
+`wasm-bindgen --target no-modules`, so it works as a classic script from a
+`file://` page (no ES modules, no fetch, no SharedArrayBuffer).
+
+```js
+await wasm_bindgen({ module_or_path: wasmBytes });
+const engine = new wasm_bindgen.Engine();
+const codec2 = new wasm_bindgen.Codec2Vocoder();   // M17 voice
+
+engine.set_mode('m17');                            // 'm17' | 'dmr' | 'dstar'
+engine.configure_m17('N0CALL', '@ALL', 5, 'hello');
+engine.set_tx_gain(0.5);
+
+engine.key(true);
+engine.push_codec2(codec2.encode(int16Pcm160));     // 8 bytes, 20 ms at 8 kHz
+const audio = new Float32Array(960);
+engine.pull_tx(audio);                             // 48 kHz modulator audio
+
+engine.process_rx(captureFloat32);
+const events = JSON.parse(engine.poll());
+const status = JSON.parse(engine.status());
+```
+
+Event JSON shapes (one array per `poll`):
+
+```json
+{"t":"sync","m":"M17","conf":0.98,"inv":false,"slot":0}
+{"t":"hdr","m":"DMR","kind":"voice header","src":"4660","dst":"86","rpt1":"","rpt2":"","id":86,"cc":1,"callType":0,"text":""}
+{"t":"voice","m":"M17","codec":"codec2","seq":42,"bits":128,"hex":"..."}
+{"t":"data","m":"M17","slot":0,"kind":1,"bits":200,"hex":"..."}
+{"t":"end","m":"D-STAR","slot":0}
+```
+
+`status()` returns mode, sync state, slot, input level, SNR estimate, lock
+quality, frame counters, BER, polarity, TX keyed/queued/idle and the audio clock.
+No JSON is produced inside the audio path; only `poll()`/`status()` allocate.
+
+## Signal processing
+
+```
+RX: DC block → matched filter (RRC or Gaussian) → decimate to 2 sps
+    → eye-peak timing recovery (cubic interpolation) → soft symbols
+    → mode sync detector → FEC → frames
+
+TX: frames → symbols → polyphase pulse shaping at 48 kHz → gain → radio
+```
+
+* 4FSK modes: 4800 sym/s, 10 samples/symbol at 48 kHz, RRC α=0.2 (DMR) or
+  α=0.5 (M17). DMR deviations are ±1.944/±0.648 kHz; M17 ±2.4/±0.8 kHz.
+* D-STAR: 4800 sym/s binary GMSK, Gaussian BT=0.5, 10 samples/symbol.
+* The receive front end is amplitude-agnostic: sync correlation is normalised and
+  the slicer tracks the outer deviation, so radio level and DC offset do not
+  need calibration for decoding.
+* Transmit level is a single gain (outer symbol → full scale). Calibrate it once
+  per radio.
+
+## Tests and verification
+
+```bash
+cargo test --workspace          # 100+ tests, no hardware required
+cargo run -p dv8-cli -- selftest
+cargo run -p dv8-cli -- mod   --mode m17 --out burst.wav
+cargo run -p dv8-cli -- demod --mode m17 --in  burst.wav
+```
+
+The suite includes:
+
+* DSP loopback with fractional timing offset, DC, gain and AWGN at 14/25 dB;
+* M17 golden LSF/stream frames, on-air Type-4 vectors, Golay/CRC/callsign
+  vectors, superframe and end-to-end TX→RX voice;
+* DMR golden ETSI idle burst, MMDVM terminator burst, a constructed Voice LC
+  header burst, BPTC/RS/SLOT vectors and TX→RX call control + voice;
+* D-STAR golden 41-byte header, the exact 83-byte `EA A6` protected burst,
+  scrambler/interleaver/CRC vectors and TX→RX header + voice.
+
+The browser build is self-tested end to end in Chrome from `file://`; see
+`../difem` for the page and its build script.
+
+## Building wasm
+
+```bash
+rustup target add wasm32-unknown-unknown
+cargo install wasm-bindgen-cli --version 0.2.130    # must match Cargo.lock
+cargo build -p dv8-wasm --target wasm32-unknown-unknown --release
+wasm-bindgen --target no-modules --out-dir pkg --out-name dv8 \
+  target/wasm32-unknown-unknown/release/dv8_wasm.wasm
+```
+
+`wasm-opt -O3` from Binaryen is optional but recommended (≈254 KB after
+optimisation).
+
+## Legal
+
+* dv8 itself is **MIT OR Apache-2.0**.
+* **Codec2** is LGPL-2.1. The `codec2` crate used by the wasm and CLI frontends is
+  an independent pure-Rust implementation; it is linked into those frontends,
+  not into the mode crates.
+* **AMBE+2 is patented by DVSI.** dv8 contains no AMBE encoder or decoder. DMR
+  and D-STAR carry and expose 72-bit codewords, and transmit the canonical
+  silence frame; real voice requires frames from a licensed encoder, a capture
+  from a radio, or a hardware vocoder integrated by a frontend. Do not treat
+  arbitrary payloads as a voice codec.
+* The protocol facts (sync words, polynomials, interleaving, field layouts) come
+  from the public specifications and were independently implemented. No GPL
+  reference code was copied; see `PROJECT_STATE.md` for the verification notes.
+
+## References
+
+* M17 specification 2.1.1 — <https://github.com/M17-Project/M17_spec>
+* ETSI TS 102 361-1/2 (DMR air interface and call control)
+* D-STAR DV air interface as implemented by MMDVM / DStarRepeater / dsd-fme
+* Codec2 — <https://github.com/drowe67/codec2>
+* DSD-FME and OP25 for field-proven DMR/D-STAR behaviour

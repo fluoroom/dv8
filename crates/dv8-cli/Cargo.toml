@@ -1,0 +1,21 @@
+[package]
+name = "dv8-cli"
+description = "Native command line frontend for the dv8 digital voice engine"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+[[bin]]
+name = "dv8"
+path = "src/main.rs"
+
+[dependencies]
+dv8-core = { path = "../dv8-core" }
+dv8-m17 = { path = "../dv8-m17" }
+dv8-dmr = { path = "../dv8-dmr" }
+dv8-dstar = { path = "../dv8-dstar" }
+codec2 = "0.3"
+hound = "3.5"

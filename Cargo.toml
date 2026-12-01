@@ -1,0 +1,20 @@
+[workspace]
+resolver = "2"
+members = ["crates/dv8-core", "crates/dv8-m17", "crates/dv8-dmr", "crates/dv8-dstar", "crates/dv8-wasm", "crates/dv8-cli"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.82"
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/fluoroom/dv8"
+authors = ["fluoroom"]
+
+[profile.release]
+opt-level = 3
+lto = "fat"
+codegen-units = 1
+panic = "abort"
+
+[profile.release.package."*"]
+opt-level = 3

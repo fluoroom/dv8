@@ -1,0 +1,13 @@
+[package]
+name = "dv8-core"
+description = "Mode-agnostic DSP, framing primitives and frontend API for the dv8 digital voice engine"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+[dependencies]
+
+[dev-dependencies]

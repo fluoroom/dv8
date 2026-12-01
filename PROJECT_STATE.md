@@ -1,0 +1,213 @@
+# dv8 — project state
+
+Snapshot: **2026-12-01**, version **0.1.0**. Repository: <https://github.com/fluoroom/dv8>.
+
+This document is the honest handover: what is implemented and verified, what is
+approximate, and what a next contributor should do first.
+
+## 1. Summary
+
+dv8 is a working, tested, frontend-independent digital voice engine for the
+9600 baud / discriminator audio port of analog radios. It implements M17, DMR
+Tier II and D-STAR DV at the link/RF layer, with a shared 48 kHz DSP front end
+and a small web/CLI surface.
+
+* **102 automated tests pass** (`cargo test --workspace`), no hardware needed.
+* The **native CLI** round-trips all three modes end to end (`dv8 selftest`).
+* The **browser build** self-tests all three modes from `file://` in Chrome
+  (`dist/difem.html?selftest=1` → `data-selftest="pass"`).
+* No C toolchain is required; no GPL code was copied into the engine.
+
+## 2. What works
+
+### Shared core
+
+| Area | Status |
+|---|---|
+| DC blocking, RRC/Gaussian matched filters, integer polyphase decimation | done |
+| Eye-peak symbol timing recovery at 2 sps with cubic interpolation | done, validated at 14/25 dB AWGN |
+| Soft-symbol sync correlation, polarity handling | done per mode |
+| CRC-16/CCITT, CRC-8, CRC-16/M17, CRC-16/X-25 | done |
+| Hamming, Golay(24,12), Golay(20,8) | done |
+| Convolutional K=5 and K=3 Viterbi with erasures | done |
+| Streaming polyphase transmit shaper | done |
+| `Receiver` / `Transmitter` / `AudioSource` / `AudioSink` / `Ptt` traits | done |
+| Zero-allocation audio path | done (steady state) |
+
+### M17 (spec 2.1.1)
+
+Implemented and golden-vector verified:
+
+* 4800 sym/s 4FSK, RRC α=0.5, ±2.4/±0.8 kHz deviation;
+* 16-bit syncs (LSF, stream, packet, BERT), preamble and EoT;
+* LSF 240 bits with CRC-16/M17 and base-40 callsigns;
+* TYPE/META (text META decoded into the header event);
+* convolutional K=5 rate 1/2, P1/P2/P3 puncturing, QPP interleaver,
+  fixed 368-bit randomizer;
+* Golay(24,12) LICH, LICH_CNT, 6-frame LSF superframe reconstruction;
+* stream frames (FN + 128 payload bits), end-of-stream bit;
+* transmitter: preamble → LSF → stream frames → EoT; 16-byte payloads
+  (two Codec2 3200 frames) and 8-byte half-frames accepted;
+* receiver emits LinkSetup headers, 16-byte voice payloads, data frames, End.
+
+Golden checks: the exact LSF on-air frame, the exact stream on-air frame,
+callsign/CRC/Golay vectors from the specification and libm17.
+
+Not done: packet TX, BERT TX, optional encryption scramblers, V3 draft,
+periodic LSF repetition (a stream starts with one LSF; late joiners can
+reconstruct it from LICH chunks after six frames).
+
+### DMR Tier II
+
+Implemented:
+
+* 4800 sym/s 4FSK, RRC α=0.2, ±1.944/±0.648 kHz deviation;
+* 264-bit bursts (27.5 ms) in 30 ms slots and 60 ms frames;
+* BS/MS voice and data sync patterns, polarity resolution;
+* BPTC(196,96) encoder/decoder with iterative Hamming row/column correction;
+* RS(12,9) over GF(2^8), masked full-LC parity, single-symbol correction;
+* SLOT PDU Golay(20,8) (colour code + data type);
+* Voice LC header and Terminator (group or unit-to-unit), with DST/SRC/CC/SO;
+* voice bursts as three 72-bit AMBE codewords (opaque);
+* transmitter: repeated Voice LC header → voice bursts (subscriber/MS sync,
+  selected timeslot, silence for the other slot) → terminator;
+* receiver: header/terminator, voice frames, raw silence frames.
+
+Golden checks: ETSI idle message 96→196 bits and the full 264-bit burst; the
+MMDVM `TERMINATOR_DATA` burst decoded to CC=1/DT=2/empty LC; a constructed Voice
+LC header burst (DST=1, SRC=2) encoded and decoded bit-exactly.
+
+Not done (next priorities):
+
+* CACH (TACT + Short LC) on receive and transmit;
+* embedded LC fragments and the A–F superframe EMB structure (the transmitter
+  currently sends the voice sync in every burst, which is fine for simplex and
+  for DSD-FME but is not the full repeater superframe);
+* CSBK / UDT / data bursts, talker alias / GPS / SMS;
+* CACH-based slot discovery and BS-vs-MS inference;
+* AMBE 49→72 FEC (only opaque 72-bit frames are accepted).
+
+### D-STAR DV
+
+Implemented:
+
+* 4800 sym/s binary GMSK, Gaussian BT=0.5, 10 samples/symbol;
+* on-air bits LSB-first, logical 1 = negative deviation;
+* 96-bit frames: 72 voice + 24 slow data;
+* 41-byte header, CRC-16/X-25 little-endian, K=3 rate-1/2 convolutional code,
+  24×28 block interleaver, 4-bit lead, 127-bit header PN;
+* header sync `0x557650`, data sync `55 2D 16`, EOT `55 55 55 55 C8 7A` ×3;
+* slow-data scrambler `70 4F 93`, frame-0 data sync, superframe counter;
+* transmitter: 120-byte preamble → `EA A6` + protected header → 20 ms frames
+  → EOT;
+* receiver: header recovery with CRC, voice frames, EOT.
+
+Golden checks: the exact 41-byte calibration header (CRC `0x6AA9`), the exact
+83-byte protected header block, PN/slow-scramble/interleave vectors, and a
+TX→RX header + voice loopback.
+
+Not done: slow-data text/GPS/header-copy generation and parsing (currently
+filler bytes), late-entry alignment via the data sync, fast data, DD mode.
+
+### WebAssembly and CLI
+
+* `dv8-wasm` exposes `Engine` (mode switching, per-mode configuration, key,
+  push Codec2/AMBE, `pull_tx`, `process_rx`, JSON `poll`/`status`) and
+  `Codec2Vocoder` (3200 encode/decode).
+* `dv8-cli` exposes `selftest`, `mod` (WAV), `demod` (WAV), `loopback`.
+* Both use the same crates as any future frontend.
+
+## 3. Verification method
+
+Reference material was extracted into implementation notes (not committed to the
+engine repository) from the M17 specification/libm17/mobilinkd, ETSI TS 102 361,
+MMDVM/DStarRepeater/MMDVMHost/dsd-fme, and the Codec2 source. Constants were
+cross-checked against at least two independent sources where possible. No GPL
+source code was copied; the golden vectors are facts generated from the
+specifications and cross-checked against reference implementations.
+
+Tests are split by layer:
+
+* **unit** — tables, CRCs, FEC round-trips, golden frames;
+* **integration** — modulated audio through the real receive chain with
+  fractional timing offset, DC, gain and noise;
+* **end-to-end** — transmitter → receiver for all three modes (Rust, CLI and
+  browser).
+
+The browser self-test runs the wasm build inside the actual offline HTML file in
+headless Chrome, which is the strongest available check without radios.
+
+## 4. Known limitations / caveats
+
+1. **No AMBE vocoder.** DMR/D-STAR voice is silence or imported 72-bit frames.
+   Commercial radios need a matching Voice LC header, colour code and talkgroup
+   to unmute; the transmitter provides all of those, but audio is silence unless
+   real frames are supplied.
+2. **DMR is simplex/MS oriented.** Voice sync is sent every burst instead of the
+   A–F embedded-signalling superframe; repeaters may still decode the call, but
+   this is not a full Tier II subscriber implementation yet. CACH is not sent.
+3. **D-STAR slow data is filler.** Text, GPS, D-PRS and the slow-data header
+   copy are not generated; receivers that rely on the header copy for late entry
+   will only see the initial header.
+4. **M17 LSF is sent once per over.** Late joiners need six stream frames to
+   rebuild it from LICH; there is no periodic LSF repetition yet.
+5. **Voice modes have no CRC.** M17 stream payloads and DMR/D-STAR AMBE frames
+   are protected only by their FEC; a false sync can emit garbage voice frames.
+   FEC/CRC validation exists for call control but not for voice content. The sync
+   thresholds are deliberately conservative but not perfect.
+6. **Timing lock metric is unreliable** (it reads near zero even when the modem
+   is locked). It is a UI diagnostic only, not used by the decoders.
+7. **No hardware validation yet.** Levels, deviation, PTT polarity and the
+   FTM-150 data-port behaviour need a bench test. The engine tolerates a wide
+   receive level range by design; transmit gain must be calibrated per radio.
+8. **Web Serial is Chrome/Edge desktop only**, and permission persistence on
+   `file://` is not guaranteed. A localhost server is the safer deployment.
+9. **Performance is designed-in but not benchmarked** against a formal target.
+   The DSP is O(taps/sample), allocation-free and runs comfortably faster than
+   real time in release; no SIMD optimisation has been done.
+
+## 5. Next steps (in order)
+
+1. **Bench validation** with a radio, sound card and optocoupler: measure
+   deviation vs gain, verify PTT, capture discriminator audio with M17/DMR/D-STAR
+   signals from real radios, and run the demodulators on those captures.
+2. **DMR CACH + embedded LC + superframe**: full A–F voice superframe, Short LC,
+   CC/slot checks; then CSBK/UDT and talker alias.
+3. **D-STAR slow data**: text (0x40), GPS/D-PRS (0x30), header copy (0x50/0x51),
+   data-sync-based frame alignment and late entry.
+4. **M17 completeness**: packet TX/RX, BERT, optional scrambler, periodic LSF,
+   soft-decision Viterbi metrics in the event stream.
+5. **Sync robustness**: feedforward timing/sync search per burst, better
+   false-positive rejection (multi-burst consistency, EMB/CACH checks).
+6. **Optional AMBE integration**: keep the core untouched; a frontend can add a
+   hardware DVSI dongle or an explicitly licensed encoder as a `Vocoder` plugin.
+7. **P25 Phase 1** as a new mode crate (the 4800 sym/s 4FSK modem and sync
+   machinery already exist).
+8. **Performance**: SIMD-friendly inner loops, benchmark harness, optional
+   `no_std` core for embedded frontends.
+
+## 6. Repository layout
+
+```
+crates/
+  dv8-core/   DSP, FEC primitives, events, traits
+  dv8-m17/    M17 mode
+  dv8-dmr/    DMR mode
+  dv8-dstar/  D-STAR mode
+  dv8-wasm/   wasm-bindgen API + Codec2 3200
+  dv8-cli/    native binary
+```
+
+`cargo fmt --all` and `cargo clippy --workspace` are expected to be clean; the
+workspace has no build warnings at this snapshot.
+
+## 7. Licensing and provenance
+
+* dv8: MIT OR Apache-2.0.
+* Codec2 crate: LGPL-2.1 / MIT; used only by frontends (`dv8-wasm`, `dv8-cli`),
+  never by the mode crates.
+* AMBE+2: patented (DVSI). No encoder or decoder is included. This is a
+  deliberate legal boundary, not an oversight.
+* Protocol constants are facts. Reference implementations were read for
+  verification; no GPL code, tables or comments were copied. Each mode's tests
+  contain independently generated golden vectors.
