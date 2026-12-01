@@ -29,6 +29,7 @@ with different vocoders and different hardware.
 | **M17** | full | full | Codec2 3200 (open) | LSF, stream, FEC, LICH, superframe, preamble/EoT |
 | **DMR** | voice + call control | voice + VLC header + terminator | AMBE+2 (opaque) | BPTC/RS/SLOT FEC, MS/BS sync; CACH/EMB/CSBK pending |
 | **D-STAR** | header + voice + slow data | header + voice + slow data + EOT | AMBE+2 (opaque) | K=3 FEC, 24×28 interleave, PN, CRC-16/X-25 |
+| **YSF / C4FM** | header + voice | header + voice | AMBE+2 (opaque) | FICH, CSD callsigns, V/D Mode 1 voice, DG-ID |
 | **P25** | — | — | — | not implemented; the modem is ready for a mode crate |
 
 M17 is the only mode with a complete open voice chain. DMR and D-STAR transmit
@@ -44,6 +45,7 @@ AMBE encoder or decoder. See [Legal](#legal).
 | `dv8-m17` | M17 2.1.1 link layer, FEC, LSF, receiver, transmitter |
 | `dv8-dmr` | DMR Tier II bursts, BPTC(196,96), RS(12,9), full LC, receiver, transmitter |
 | `dv8-dstar` | D-STAR DV header, K=3 FEC, PN, voice/slow frames, receiver, transmitter |
+| `dv8-ysf` | YSF/C4FM frames, FICH, CSD, V/D Mode 1 voice, receiver, transmitter |
 | `dv8-wasm` | `wasm-bindgen` API + Codec2 3200 vocoder for browsers |
 | `dv8-cli` | native `dv8` binary: selftest, WAV modulate/demodulate, loopback |
 
@@ -100,8 +102,9 @@ await wasm_bindgen({ module_or_path: wasmBytes });
 const engine = new wasm_bindgen.Engine();
 const codec2 = new wasm_bindgen.Codec2Vocoder();   // M17 voice
 
-engine.set_mode('m17');                            // 'm17' | 'dmr' | 'dstar'
+engine.set_mode('m17');                            // 'm17' | 'dmr' | 'dstar' | 'ysf'
 engine.configure_m17('N0CALL', '@ALL', 5, 'hello');
+// engine.configure_ysf('N0CALL', 'ALL', 0);       // YSF source/dest/DG-ID
 engine.set_tx_gain(0.5);
 
 engine.key(true);
@@ -141,6 +144,8 @@ TX: frames → symbols → polyphase pulse shaping at 48 kHz → gain → radio
 * 4FSK modes: 4800 sym/s, 10 samples/symbol at 48 kHz, RRC α=0.2 (DMR) or
   α=0.5 (M17). DMR deviations are ±1.944/±0.648 kHz; M17 ±2.4/±0.8 kHz.
 * D-STAR: 4800 sym/s binary GMSK, Gaussian BT=0.5, 10 samples/symbol.
+* YSF: 4800 sym/s C4FM (4-level FSK), RRC α=0.2, 3:1 outer/inner deviation
+  (typically ±1.8/±0.6 kHz), 100 ms frames of 960 bits.
 * The receive front end is amplitude-agnostic: sync correlation is normalised and
   the slicer tracks the outer deviation, so radio level and DC offset do not
   need calibration for decoding.
@@ -164,7 +169,9 @@ The suite includes:
 * DMR golden ETSI idle burst, MMDVM terminator burst, a constructed Voice LC
   header burst, BPTC/RS/SLOT vectors and TX→RX call control + voice;
 * D-STAR golden 41-byte header, the exact 83-byte `EA A6` protected burst,
-  scrambler/interleaver/CRC vectors and TX→RX header + voice.
+  scrambler/interleaver/CRC vectors and TX→RX header + voice;
+* YSF golden FICH vectors and CSD callsign blocks generated with MMDVMHost,
+  plus TX→RX header + voice.
 
 The browser build is self-tested end to end in Chrome from `file://`; see
 `../difem` for the page and its build script.
@@ -179,7 +186,7 @@ wasm-bindgen --target no-modules --out-dir pkg --out-name dv8 \
   target/wasm32-unknown-unknown/release/dv8_wasm.wasm
 ```
 
-`wasm-opt -O3` from Binaryen is optional but recommended (≈254 KB after
+`wasm-opt -O3` from Binaryen is optional but recommended (≈278 KB after
 optimisation).
 
 ## Legal
@@ -188,8 +195,8 @@ optimisation).
 * **Codec2** is LGPL-2.1. The `codec2` crate used by the wasm and CLI frontends is
   an independent pure-Rust implementation; it is linked into those frontends,
   not into the mode crates.
-* **AMBE+2 is patented by DVSI.** dv8 contains no AMBE encoder or decoder. DMR
-  and D-STAR carry and expose 72-bit codewords, and transmit the canonical
+* **AMBE+2 is patented by DVSI.** dv8 contains no AMBE encoder or decoder. DMR,
+  D-STAR and YSF carry and expose 72-bit codewords, and transmit the canonical
   silence frame; real voice requires frames from a licensed encoder, a capture
   from a radio, or a hardware vocoder integrated by a frontend. Do not treat
   arbitrary payloads as a voice codec.
@@ -204,3 +211,4 @@ optimisation).
 * D-STAR DV air interface as implemented by MMDVM / DStarRepeater / dsd-fme
 * Codec2 — <https://github.com/drowe67/codec2>
 * DSD-FME and OP25 for field-proven DMR/D-STAR behaviour
+* Yaesu System Fusion (C4FM) framing as implemented by MMDVM/MMDVMHost

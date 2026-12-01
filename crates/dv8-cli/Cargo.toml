@@ -17,5 +17,6 @@ dv8-core = { path = "../dv8-core" }
 dv8-m17 = { path = "../dv8-m17" }
 dv8-dmr = { path = "../dv8-dmr" }
 dv8-dstar = { path = "../dv8-dstar" }
+dv8-ysf = { path = "../dv8-ysf" }
 codec2 = "0.3"
 hound = "3.5"

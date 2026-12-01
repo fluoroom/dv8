@@ -19,6 +19,7 @@ use dv8_core::{Callsign, Receiver, Transmitter, SAMPLE_RATE};
 use dv8_dmr::{DmrConfig, DmrReceiver, DmrTransmitter};
 use dv8_dstar::{DStarConfig, DStarReceiver, DStarTransmitter};
 use dv8_m17::{M17Config, M17Receiver, M17Transmitter};
+use dv8_ysf::{YsfConfig, YsfReceiver, YsfTransmitter};
 use wasm_bindgen::prelude::*;
 
 /// Maximum number of events buffered between polls.
@@ -34,6 +35,8 @@ pub struct Engine {
     dmr_tx: DmrTransmitter,
     dstar_rx: DStarReceiver,
     dstar_tx: DStarTransmitter,
+    ysf_rx: YsfReceiver,
+    ysf_tx: YsfTransmitter,
     events: Vec<RxEvent>,
     sample_clock: u64,
     rx_enabled: bool,
@@ -52,6 +55,8 @@ impl Engine {
             dmr_tx: DmrTransmitter::new(DmrConfig::default()),
             dstar_rx: DStarReceiver::new(),
             dstar_tx: DStarTransmitter::new(DStarConfig::default()),
+            ysf_rx: YsfReceiver::new(),
+            ysf_tx: YsfTransmitter::new(YsfConfig::default()),
             events: Vec::with_capacity(MAX_EVENTS),
             sample_clock: 0,
             rx_enabled: true,
@@ -152,11 +157,27 @@ impl Engine {
         Ok(())
     }
 
+    /// Configure the YSF source/destination callsigns and DG-ID.
+    pub fn configure_ysf(&mut self, src: &str, dst: &str, dgid: u8) -> Result<(), JsValue> {
+        if dgid > 127 {
+            return Err(JsValue::from_str("DG-ID must be 0..127"));
+        }
+        let src_c = Callsign::new(src).map_err(|e| JsValue::from_str(&e.to_string()))?;
+        let dst_c = Callsign::new(dst).map_err(|e| JsValue::from_str(&e.to_string()))?;
+        self.ysf_tx.set_config(YsfConfig {
+            src: src_c,
+            dst: dst_c,
+            dgid,
+        });
+        Ok(())
+    }
+
     /// Peak audio amplitude of an outer symbol, 0..1.
     pub fn set_tx_gain(&mut self, gain: f32) {
         self.m17_tx.set_gain(gain);
         self.dmr_tx.set_gain(gain);
         self.dstar_tx.set_gain(gain);
+        self.ysf_tx.set_gain(gain);
     }
 
     /// Key or unkey the transmitter.
@@ -165,6 +186,7 @@ impl Engine {
             DvMode::M17 => self.m17_tx.key(on),
             DvMode::Dmr => self.dmr_tx.key(on),
             DvMode::DStar => self.dstar_tx.key(on),
+            DvMode::Ysf => self.ysf_tx.key(on),
             DvMode::P25 => {}
         }
     }
@@ -175,6 +197,7 @@ impl Engine {
             DvMode::M17 => self.m17_tx.pull(out),
             DvMode::Dmr => self.dmr_tx.pull(out),
             DvMode::DStar => self.dstar_tx.pull(out),
+            DvMode::Ysf => self.ysf_tx.pull(out),
             DvMode::P25 => {
                 out.fill(0.0);
                 out.len()
@@ -194,6 +217,7 @@ impl Engine {
             DvMode::M17 => self.m17_rx.process(input, events),
             DvMode::Dmr => self.dmr_rx.process(input, events),
             DvMode::DStar => self.dstar_rx.process(input, events),
+            DvMode::Ysf => self.ysf_rx.process(input, events),
             DvMode::P25 => {}
         }
         if self.events.len() > MAX_EVENTS {
@@ -237,6 +261,7 @@ impl Engine {
         let result = match self.mode {
             DvMode::Dmr => self.dmr_tx.push(TxPayload::Voice(v)),
             DvMode::DStar => self.dstar_tx.push(TxPayload::Voice(v)),
+            DvMode::Ysf => self.ysf_tx.push(TxPayload::Voice(v)),
             _ => return Err(JsValue::from_str("mode does not carry AMBE")),
         };
         result.map_err(|e| JsValue::from_str(&e.to_string()))
@@ -254,6 +279,9 @@ impl Engine {
             DvMode::DStar => {
                 let _ = self.dstar_tx.push(TxPayload::End);
             }
+            DvMode::Ysf => {
+                let _ = self.ysf_tx.push(TxPayload::End);
+            }
             DvMode::P25 => {}
         }
     }
@@ -264,6 +292,7 @@ impl Engine {
             DvMode::M17 => self.m17_tx.is_idle(),
             DvMode::Dmr => self.dmr_tx.is_idle(),
             DvMode::DStar => self.dstar_tx.is_idle(),
+            DvMode::Ysf => self.ysf_tx.is_idle(),
             DvMode::P25 => true,
         }
     }
@@ -288,12 +317,14 @@ impl Engine {
             DvMode::M17 => self.m17_rx.status(),
             DvMode::Dmr => self.dmr_rx.status(),
             DvMode::DStar => self.dstar_rx.status(),
+            DvMode::Ysf => self.ysf_rx.status(),
             DvMode::P25 => Default::default(),
         };
         let tx = match self.mode {
             DvMode::M17 => self.m17_tx.status(),
             DvMode::Dmr => self.dmr_tx.status(),
             DvMode::DStar => self.dstar_tx.status(),
+            DvMode::Ysf => self.ysf_tx.status(),
             DvMode::P25 => Default::default(),
         };
         format!(
@@ -321,6 +352,7 @@ impl Engine {
         self.m17_tx.reset();
         self.dmr_tx.reset();
         self.dstar_tx.reset();
+        self.ysf_tx.reset();
         self.events.clear();
     }
 }
@@ -330,6 +362,7 @@ impl Engine {
         self.m17_rx.reset();
         self.dmr_rx.reset();
         self.dstar_rx.reset();
+        self.ysf_rx.reset();
     }
 }
 

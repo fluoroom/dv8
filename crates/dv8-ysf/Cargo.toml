@@ -1,0 +1,12 @@
+[package]
+name = "dv8-ysf"
+description = "Yaesu System Fusion (C4FM) digital voice mode for the dv8 engine"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+[dependencies]
+dv8-core = { path = "../dv8-core" }

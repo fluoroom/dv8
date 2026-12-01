@@ -19,6 +19,8 @@ pub enum DvMode {
     Dmr,
     /// D-STAR DV: GMSK, AMBE+2 72-bit voice frames.
     DStar,
+    /// Yaesu System Fusion: C4FM, AMBE+2 72-bit voice frames.
+    Ysf,
     /// P25 Phase 1 (reserved for a future mode crate).
     P25,
 }
@@ -30,6 +32,7 @@ impl DvMode {
             Self::M17 => "M17",
             Self::Dmr => "DMR",
             Self::DStar => "D-STAR",
+            Self::Ysf => "YSF",
             Self::P25 => "P25",
         }
     }
@@ -46,6 +49,11 @@ impl DvMode {
             || s.eq_ignore_ascii_case("d_star")
         {
             Some(Self::DStar)
+        } else if s.eq_ignore_ascii_case("ysf")
+            || s.eq_ignore_ascii_case("c4fm")
+            || s.eq_ignore_ascii_case("fusion")
+        {
+            Some(Self::Ysf)
         } else if s.eq_ignore_ascii_case("p25") {
             Some(Self::P25)
         } else {
@@ -593,7 +601,13 @@ mod tests {
 
     #[test]
     fn mode_roundtrip() {
-        for m in [DvMode::M17, DvMode::Dmr, DvMode::DStar, DvMode::P25] {
+        for m in [
+            DvMode::M17,
+            DvMode::Dmr,
+            DvMode::DStar,
+            DvMode::Ysf,
+            DvMode::P25,
+        ] {
             assert_eq!(DvMode::parse(m.name()), Some(m));
         }
     }

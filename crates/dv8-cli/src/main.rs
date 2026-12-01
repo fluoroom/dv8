@@ -20,18 +20,20 @@ use dv8_core::{Receiver, Transmitter};
 use dv8_dmr::{DmrConfig, DmrReceiver, DmrTransmitter};
 use dv8_dstar::{DStarConfig, DStarReceiver, DStarTransmitter};
 use dv8_m17::{M17Config, M17Receiver, M17Transmitter};
+use dv8_ysf::{YsfConfig, YsfReceiver, YsfTransmitter};
 
 const SILENCE_DMR: [u8; 9] = [0xB9, 0xE8, 0x81, 0x52, 0x61, 0x73, 0x00, 0x2A, 0x6B];
 const SILENCE_DSTAR: [u8; 9] = [0x9E, 0x8D, 0x32, 0x88, 0x26, 0x1A, 0x3F, 0x61, 0xE8];
+const SILENCE_YSF: [u8; 9] = [0xB9, 0xE8, 0x81, 0x52, 0x61, 0x73, 0x00, 0x2A, 0x6B];
 
 fn usage() {
     eprintln!(
         "dv8 {}\n\
          usage:\n\
          \x20 dv8 selftest\n\
-         \x20 dv8 mod --mode m17|dmr|dstar --out FILE.wav [--seconds N] [--gain 0..1]\n\
-         \x20 dv8 demod --mode m17|dmr|dstar --in FILE.wav [--verbose]\n\
-         \x20 dv8 loopback --mode m17|dmr|dstar [--seconds N]\n",
+         \x20 dv8 mod --mode m17|dmr|dstar|ysf --out FILE.wav [--seconds N] [--gain 0..1]\n\
+         \x20 dv8 demod --mode m17|dmr|dstar|ysf --in FILE.wav [--verbose]\n\
+         \x20 dv8 loopback --mode m17|dmr|dstar|ysf [--seconds N]\n",
         env!("CARGO_PKG_VERSION")
     );
 }
@@ -83,6 +85,7 @@ fn parse_mode(args: &[String]) -> DvMode {
         "m17" | "M17" => DvMode::M17,
         "dmr" | "DMR" => DvMode::Dmr,
         "dstar" | "d-star" | "DSTAR" => DvMode::DStar,
+        "ysf" | "c4fm" | "fusion" => DvMode::Ysf,
         m => {
             eprintln!("unknown mode: {m}");
             std::process::exit(2);
@@ -94,7 +97,7 @@ fn parse_mode(args: &[String]) -> DvMode {
 
 fn selftest() -> Result<(), String> {
     let mut ok = true;
-    for mode in [DvMode::M17, DvMode::Dmr, DvMode::DStar] {
+    for mode in [DvMode::M17, DvMode::Dmr, DvMode::DStar, DvMode::Ysf] {
         let (headers, voices) = loopback(mode, 6.0)?;
         let pass = headers > 0 && voices > 0;
         ok &= pass;
@@ -187,6 +190,25 @@ fn loopback(mode: DvMode, seconds: f32) -> Result<(u32, u32), String> {
                 v.bits = 72;
                 v.data[..9].copy_from_slice(&SILENCE_DSTAR);
                 tx.push(TxPayload::Voice(v)).map_err(|e| e.to_string())?;
+                tx.pull(&mut chunk);
+                rx.process(&chunk, &mut events);
+            }
+            let _ = tx.push(TxPayload::End);
+            for _ in 0..60 {
+                tx.pull(&mut chunk);
+                rx.process(&chunk, &mut events);
+            }
+        }
+        DvMode::Ysf => {
+            let mut tx = YsfTransmitter::new(YsfConfig::default());
+            let mut rx = YsfReceiver::new();
+            tx.set_gain(0.5);
+            tx.key(true);
+            for _ in 0..blocks {
+                let mut v = VoiceFrame::empty(DvMode::Ysf, Codec::Ambe72);
+                v.bits = 72;
+                v.data[..9].copy_from_slice(&SILENCE_YSF);
+                let _ = tx.push(TxPayload::Voice(v));
                 tx.pull(&mut chunk);
                 rx.process(&chunk, &mut events);
             }
@@ -303,6 +325,20 @@ fn cmd_mod(args: &[String]) -> Result<(), String> {
                 written += chunk.len();
             }
         }
+        DvMode::Ysf => {
+            let mut tx = YsfTransmitter::new(YsfConfig::default());
+            tx.set_gain(gain);
+            tx.key(true);
+            while written < total {
+                let mut v = VoiceFrame::empty(DvMode::Ysf, Codec::Ambe72);
+                v.bits = 72;
+                v.data[..9].copy_from_slice(&SILENCE_YSF);
+                let _ = tx.push(TxPayload::Voice(v));
+                tx.pull(&mut chunk);
+                write_i16(&mut writer, &chunk)?;
+                written += chunk.len();
+            }
+        }
         DvMode::P25 => return Err("P25 is not implemented".into()),
     }
     writer.finalize().map_err(|e| e.to_string())?;
@@ -385,6 +421,13 @@ fn cmd_demod(args: &[String]) -> Result<(), String> {
         }
         DvMode::DStar => {
             let mut rx = DStarReceiver::new();
+            for chunk in samples.chunks(480) {
+                rx.process(chunk, &mut events);
+            }
+            println!("{:?}", rx.status());
+        }
+        DvMode::Ysf => {
+            let mut rx = YsfReceiver::new();
             for chunk in samples.chunks(480) {
                 rx.process(chunk, &mut events);
             }

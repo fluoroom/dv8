@@ -1,6 +1,6 @@
 # dv8 — project state
 
-Snapshot: **2026-12-01**, version **0.1.0**. Repository: <https://github.com/fluoroom/dv8>.
+Snapshot: **2026-12-01**, version **0.2.0**. Repository: <https://github.com/fluoroom/dv8>.
 
 This document is the honest handover: what is implemented and verified, what is
 approximate, and what a next contributor should do first.
@@ -12,9 +12,9 @@ dv8 is a working, tested, frontend-independent digital voice engine for the
 Tier II and D-STAR DV at the link/RF layer, with a shared 48 kHz DSP front end
 and a small web/CLI surface.
 
-* **102 automated tests pass** (`cargo test --workspace`), no hardware needed.
-* The **native CLI** round-trips all three modes end to end (`dv8 selftest`).
-* The **browser build** self-tests all three modes from `file://` in Chrome
+* **118 automated tests pass** (`cargo test --workspace`), no hardware needed.
+* The **native CLI** round-trips all four modes end to end (`dv8 selftest`).
+* The **browser build** self-tests all four modes from `file://` in Chrome
   (`dist/difem.html?selftest=1` → `data-selftest="pass"`).
 * No C toolchain is required; no GPL code was copied into the engine.
 
@@ -109,6 +109,33 @@ TX→RX header + voice loopback.
 Not done: slow-data text/GPS/header-copy generation and parsing (currently
 filler bytes), late-entry alignment via the data sync, fast data, DD mode.
 
+### Yaesu System Fusion (YSF / C4FM)
+
+Implemented and golden-vector verified:
+
+* 4800 sym/s C4FM (4-level FSK), RRC α=0.2, 100 ms frames (960 bits), 40-bit
+  sync `D4 71 C9 63 4D`, 200-bit FICH, 720-bit payload;
+* FICH: four Golay(24,12) words, K=5 rate-1/2 convolutional code, the YSF
+  100-pair interleaver, CCITT-16 (init 0, final complement) CRC;
+* CSD callsign channel: 20 bytes of source/destination callsigns, whitening,
+  CCITT CRC, K=5 code and the 180-pair interleaver into 45 bytes;
+* V/D Mode 1 voice: five 72-bit AMBE+2 codewords per 100 ms frame, with the
+  five 9-byte data chunks carrying CSD1 in every frame;
+* header frame (FI=header, CSD1 in data chunks, CSD2 in voice chunks),
+  communications frames and a terminator frame; 200 ms preamble of 0x77;
+* DG-ID encoded/decoded in the FICH;
+* receiver emits callsign header changes, voice frames and end events.
+
+Golden checks: the exact FICH bytes for a header and a communications frame, and
+the exact 45-byte CSD1/CSD2 blocks, were generated with MMDVMHost's own
+`YSFFICH`/`YSFPayload` encoders and reproduced bit-for-bit in Rust. A TX→RX
+header + voice loopback passes in the crate, the CLI and the browser.
+
+Not done: V/D Mode 2, voice-FR/data-FR, text/GPS/D-PRS/WIRES-X, DG-ID receive
+filtering, low-deviation mode, repeated headers for late entry (CSD1 is present
+in every communications frame), and the YSF end-of-call semantics beyond the
+terminator frame.
+
 ### WebAssembly and CLI
 
 * `dv8-wasm` exposes `Engine` (mode switching, per-mode configuration, key,
@@ -131,7 +158,7 @@ Tests are split by layer:
 * **unit** — tables, CRCs, FEC round-trips, golden frames;
 * **integration** — modulated audio through the real receive chain with
   fractional timing offset, DC, gain and noise;
-* **end-to-end** — transmitter → receiver for all three modes (Rust, CLI and
+* **end-to-end** — transmitter → receiver for all four modes (Rust, CLI and
   browser).
 
 The browser self-test runs the wasm build inside the actual offline HTML file in
@@ -139,7 +166,7 @@ headless Chrome, which is the strongest available check without radios.
 
 ## 4. Known limitations / caveats
 
-1. **No AMBE vocoder.** DMR/D-STAR voice is silence or imported 72-bit frames.
+1. **No AMBE vocoder.** DMR/D-STAR/YSF voice is silence or imported 72-bit frames.
    Commercial radios need a matching Voice LC header, colour code and talkgroup
    to unmute; the transmitter provides all of those, but audio is silence unless
    real frames are supplied.
@@ -151,8 +178,9 @@ headless Chrome, which is the strongest available check without radios.
    will only see the initial header.
 4. **M17 LSF is sent once per over.** Late joiners need six stream frames to
    rebuild it from LICH; there is no periodic LSF repetition yet.
-5. **Voice modes have no CRC.** M17 stream payloads and DMR/D-STAR AMBE frames
-   are protected only by their FEC; a false sync can emit garbage voice frames.
+5. **Voice modes have no CRC.** M17 stream payloads and DMR/D-STAR/YSF AMBE
+   frames are protected only by their FEC; a false sync can emit garbage voice
+   frames.
    FEC/CRC validation exists for call control but not for voice content. The sync
    thresholds are deliberately conservative but not perfect.
 6. **Timing lock metric is unreliable** (it reads near zero even when the modem
@@ -179,9 +207,12 @@ headless Chrome, which is the strongest available check without radios.
    soft-decision Viterbi metrics in the event stream.
 5. **Sync robustness**: feedforward timing/sync search per burst, better
    false-positive rejection (multi-burst consistency, EMB/CACH checks).
-6. **Optional AMBE integration**: keep the core untouched; a frontend can add a
+6. **YSF completeness**: text/GPS/D-PRS and WIRES-X payloads, V/D Mode 2,
+   voice-FR/data-FR, DG-ID receive filtering, low-deviation operation and
+   header repetition for late entry.
+7. **Optional AMBE integration**: keep the core untouched; a frontend can add a
    hardware DVSI dongle or an explicitly licensed encoder as a `Vocoder` plugin.
-7. **P25 Phase 1** as a new mode crate (the 4800 sym/s 4FSK modem and sync
+8. **P25 Phase 1** as a new mode crate (the 4800 sym/s 4FSK modem and sync
    machinery already exist).
 8. **Performance**: SIMD-friendly inner loops, benchmark harness, optional
    `no_std` core for embedded frontends.
@@ -194,6 +225,7 @@ crates/
   dv8-m17/    M17 mode
   dv8-dmr/    DMR mode
   dv8-dstar/  D-STAR mode
+  dv8-ysf/    Yaesu System Fusion (C4FM) mode
   dv8-wasm/   wasm-bindgen API + Codec2 3200
   dv8-cli/    native binary
 ```
@@ -207,6 +239,8 @@ snapshot. `cargo clippy --workspace` reports only stylistic lints (range loops,
 * dv8: MIT OR Apache-2.0.
 * Codec2 crate: LGPL-2.1 / MIT; used only by frontends (`dv8-wasm`, `dv8-cli`),
   never by the mode crates.
+* YSF facts were cross-checked against MMDVM/MMDVMHost (GPL); only protocol
+  constants and independently generated vectors were used, not copied code.
 * AMBE+2: patented (DVSI). No encoder or decoder is included. This is a
   deliberate legal boundary, not an oversight.
 * Protocol constants are facts. Reference implementations were read for
