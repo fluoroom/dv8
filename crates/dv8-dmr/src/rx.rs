@@ -152,11 +152,38 @@ impl DmrReceiver {
         // detector cannot re-fire on the same window as it slides out.
         self.hist.clear();
         let amp = mean_abs(&symbols[..]).max(1e-6) * 1.5;
-        let (bits, _evm) = slice(symbols, amp, false);
-        let burst = pack(&bits);
+
+        // The voice sync is unambiguous: a voice burst must never be fed to
+        // the data decoder, because a chance BPTC/RS pass would hide the
+        // AMBE frames. This matters for real voice payloads.
+        if _kind == SyncKind::Voice {
+            let (voice_bits, evm) = slice(symbols, amp, inverted);
+            let vf = burst::decode_voice(&pack(&voice_bits));
+            for frame in vf {
+                self.status.frames_ok += 1;
+                self.seq = self.seq.wrapping_add(1);
+                let mut data = [0u8; 16];
+                data[..9].copy_from_slice(&frame);
+                events.push(RxEvent::Voice(VoiceFrame {
+                    mode: DvMode::Dmr,
+                    slot: 0,
+                    codec: Codec::Ambe72,
+                    seq: self.seq,
+                    bits: 72,
+                    data,
+                    confidence: evm_to_snr(evm),
+                }));
+            }
+            self.status.level_db = dv8_core::amp_to_db(amp);
+            self.status.snr_db = evm_to_snr(evm);
+            self.status.timing_lock = self.front.timing_lock();
+            return;
+        }
 
         // Data bursts carry their own CRC and RS parity, so try both
         // polarities and prefer a validated decode over a voice guess.
+        let (bits, _evm) = slice(symbols, amp, false);
+        let burst = pack(&bits);
         if let Some(data) = burst::decode_data(&burst) {
             self.emit_data(data, false, events);
             return;
@@ -166,32 +193,6 @@ impl DmrReceiver {
             self.emit_data(data, true, events);
             return;
         }
-
-        // Only a voice-family sync may fall back to voice; a data surprise is
-        // dropped rather than turned into a burst of noise frames.
-        if _kind == SyncKind::Data {
-            return;
-        }
-        let (voice_bits, evm) = slice(symbols, amp, inverted);
-        let vf = burst::decode_voice(&pack(&voice_bits));
-        for frame in vf {
-            self.status.frames_ok += 1;
-            self.seq = self.seq.wrapping_add(1);
-            let mut data = [0u8; 16];
-            data[..9].copy_from_slice(&frame);
-            events.push(RxEvent::Voice(VoiceFrame {
-                mode: DvMode::Dmr,
-                slot: 0,
-                codec: Codec::Ambe72,
-                seq: self.seq,
-                bits: 72,
-                data,
-                confidence: evm_to_snr(evm),
-            }));
-        }
-        self.status.level_db = dv8_core::amp_to_db(amp);
-        self.status.snr_db = evm_to_snr(evm);
-        self.status.timing_lock = self.front.timing_lock();
     }
 
     fn emit_data(&mut self, data: DataBurst, inverted: bool, events: &mut Vec<RxEvent>) {

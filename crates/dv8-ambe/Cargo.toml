@@ -1,0 +1,15 @@
+[package]
+name = "dv8-ambe"
+description = "AMBE/AMBE+2 encoder and decoder for the dv8 engine (xombe, MIT)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+[build-dependencies]
+cc = "1"
+
+[features]
+default = []

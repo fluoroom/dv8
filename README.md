@@ -15,29 +15,30 @@ with different vocoders and different hardware.
          radio modulator in      ◄── 48 kHz f32 ◄── dv8 Transmitter ◄── TxPayload
 ```
 
-* Rust 2021, `#![forbid(unsafe_code)]`, no C dependencies.
+* Rust 2021, `#![forbid(unsafe_code)]`; no C in the mode crates. The
+  `dv8-ambe` crate links the vendored xombe C codec by design.
 * Streaming push/pull API: no callbacks, no hidden threads, no realtime
   assumption inside the engine.
 * Hot paths are allocation-free; the caller owns the audio and event buffers.
-* Vocoders are **outside** the mode crates. Voice payloads are opaque bits, so a
-  frontend can plug in Codec2, a DVSI dongle, captured AMBE frames, or nothing.
+* Vocoders are **outside** the mode crates. M17 uses Codec2; DMR/D-STAR/YSF use
+  AMBE through `dv8-ambe` (xombe). A mode only sees opaque voice bits, so the
+  codec can be replaced without touching framing.
 
 ## Status
 
 | Mode | RX | TX | Voice codec | Notes |
 |---|---|---|---|---|
 | **M17** | full | full | Codec2 3200 (open) | LSF, stream, FEC, LICH, superframe, preamble/EoT |
-| **DMR** | voice + call control | voice + VLC header + terminator | AMBE+2 (opaque) | BPTC/RS/SLOT FEC, MS/BS sync; CACH/EMB/CSBK pending |
-| **D-STAR** | header + voice + slow data | header + voice + slow data + EOT | AMBE+2 (opaque) | K=3 FEC, 24×28 interleave, PN, CRC-16/X-25 |
-| **YSF / C4FM** | header + voice | header + voice | AMBE+2 (opaque) | FICH, CSD callsigns, V/D Mode 1 voice, DG-ID |
+| **DMR** | voice + call control | voice + VLC header + terminator | AMBE+2 via `dv8-ambe` | BPTC/RS/SLOT FEC, MS/BS sync; CACH/EMB/CSBK pending |
+| **D-STAR** | header + voice + slow data | header + voice + slow data + EOT | AMBE 2400 via `dv8-ambe` | K=3 FEC, 24×28 interleave, PN, CRC-16/X-25 |
+| **YSF / C4FM** | header + voice | header + voice | AMBE+2 via `dv8-ambe` | FICH, CSD callsigns, V/D Mode 1 voice, DG-ID |
 | **P25** | — | — | — | not implemented; the modem is ready for a mode crate |
 
-M17 is the only mode whose voice codec is part of the engine (Codec2 3200).
-DMR, D-STAR and YSF carry AMBE as opaque 72-bit codewords and can transmit
-valid framing, IDs/callsigns, the canonical silence frames and imported frames.
-The engine contains no AMBE codec, by design; the reference **difem** web
-frontend bundles the MIT-licensed `xombe` encoder/decoder for live voice, and
-its CLI uses silence/imported frames. See [Legal](#legal).
+All four implemented modes have a complete voice chain inside dv8. M17 uses the
+open Codec2 3200 codec; DMR, D-STAR and YSF use the MIT-licensed **xombe**
+AMBE implementation, vendored in `dv8-ambe`. The CLI can encode a WAV and decode
+received voice to a WAV; the wasm engine exposes the prebuilt AMBE module with
+`engine.ambe_wasm()`. The mode crates still only exchange opaque voice bits.
 
 ## Crates
 
@@ -48,8 +49,9 @@ its CLI uses silence/imported frames. See [Legal](#legal).
 | `dv8-dmr` | DMR Tier II bursts, BPTC(196,96), RS(12,9), full LC, receiver, transmitter |
 | `dv8-dstar` | D-STAR DV header, K=3 FEC, PN, voice/slow frames, receiver, transmitter |
 | `dv8-ysf` | YSF/C4FM frames, FICH, CSD, V/D Mode 1 voice, receiver, transmitter |
-| `dv8-wasm` | `wasm-bindgen` API + Codec2 3200 vocoder for browsers |
-| `dv8-cli` | native `dv8` binary: selftest, WAV modulate/demodulate, loopback |
+| `dv8-ambe` | xombe-based AMBE/AMBE+2 encoder/decoder (DMR/YSF 2450, D-STAR 2400) |
+| `dv8-wasm` | `wasm-bindgen` API, Codec2 3200 + prebuilt AMBE module for browsers |
+| `dv8-cli` | native `dv8`: selftest, WAV modulate/demodulate with voice, loopback |
 
 No mode crate depends on another mode crate, and no mode crate depends on a
 vocoder.
@@ -109,8 +111,12 @@ engine.configure_m17('N0CALL', '@ALL', 5, 'hello');
 // engine.configure_ysf('N0CALL', 'ALL', 0);       // YSF source/dest/DG-ID
 engine.set_tx_gain(0.5);
 
+// AMBE frontends get the prebuilt standalone module from the engine:
+const ambeBytes = engine.ambe_wasm();              // instantiate with WebAssembly
+
 engine.key(true);
 engine.push_codec2(codec2.encode(int16Pcm160));     // 8 bytes, 20 ms at 8 kHz
+// or: engine.push_ambe(ambeFrame9);                // 9 bytes, 20 ms at 8 kHz
 const audio = new Float32Array(960);
 engine.pull_tx(audio);                             // 48 kHz modulator audio
 
@@ -188,8 +194,13 @@ wasm-bindgen --target no-modules --out-dir pkg --out-name dv8 \
   target/wasm32-unknown-unknown/release/dv8_wasm.wasm
 ```
 
-`wasm-opt -O3` from Binaryen is optional but recommended (≈278 KB after
-optimisation).
+Native builds need a C compiler: `dv8-ambe` compiles the vendored xombe sources
+through `cc`. The wasm build does not need one — `crates/dv8-ambe/ambe.wasm` is
+prebuilt and committed; rebuild it from the vendored sources with
+`crates/dv8-ambe/build-wasm.sh` (Docker + emsdk).
+
+`wasm-opt -O3` from Binaryen is optional but recommended (≈442 KB after
+optimisation, including the embedded AMBE module).
 
 ## Legal
 
@@ -197,11 +208,11 @@ optimisation).
 * **Codec2** is LGPL-2.1. The `codec2` crate used by the wasm and CLI frontends is
   an independent pure-Rust implementation; it is linked into those frontends,
   not into the mode crates.
-* **AMBE+2 is patented by DVSI.** dv8 itself contains no AMBE encoder or
-  decoder. The reference **difem** web frontend bundles `xombe` (MIT,
-  reverse-engineered, not DVSI-licensed) for live DMR/D-STAR/YSF voice; that is a
-  frontend patent-risk decision, documented in `difem/THIRD_PARTY.md`. The engine
-  remains codec-agnostic so a DVSI-licensed codec or dongle can replace it.
+* **AMBE/AMBE+2** are patented by DVSI. `dv8-ambe` vendors **xombe** (MIT), an
+  independent reverse-engineered implementation; it is not DVSI-licensed. The
+  vendor license and provenance are in `crates/dv8-ambe/vendor/xombe/LICENSE` and
+  `THIRD_PARTY.md`. The mode crates remain codec-agnostic, so a licensed codec
+  or dongle can replace it.
 * The protocol facts (sync words, polynomials, interleaving, field layouts) come
   from the public specifications and were independently implemented. No GPL
   reference code was copied; see `PROJECT_STATE.md` for the verification notes.
@@ -213,4 +224,5 @@ optimisation).
 * D-STAR DV air interface as implemented by MMDVM / DStarRepeater / dsd-fme
 * Codec2 — <https://github.com/drowe67/codec2>
 * DSD-FME and OP25 for field-proven DMR/D-STAR behaviour
+* xombe — <https://github.com/x0rro/xombe> (MIT AMBE/AMBE+2 codec and FEC)
 * Yaesu System Fusion (C4FM) framing as implemented by MMDVM/MMDVMHost

@@ -15,6 +15,7 @@ use std::env;
 use std::fs::File;
 use std::io::BufWriter;
 
+use dv8_ambe::{Codec as AmbeCodec, Decoder as AmbeDecoder, Encoder as AmbeEncoder};
 use dv8_core::event::{Codec, DvMode, RxEvent, TxPayload, VoiceFrame};
 use dv8_core::{Receiver, Transmitter};
 use dv8_dmr::{DmrConfig, DmrReceiver, DmrTransmitter};
@@ -22,9 +23,60 @@ use dv8_dstar::{DStarConfig, DStarReceiver, DStarTransmitter};
 use dv8_m17::{M17Config, M17Receiver, M17Transmitter};
 use dv8_ysf::{YsfConfig, YsfReceiver, YsfTransmitter};
 
-const SILENCE_DMR: [u8; 9] = [0xB9, 0xE8, 0x81, 0x52, 0x61, 0x73, 0x00, 0x2A, 0x6B];
-const SILENCE_DSTAR: [u8; 9] = [0x9E, 0x8D, 0x32, 0x88, 0x26, 0x1A, 0x3F, 0x61, 0xE8];
-const SILENCE_YSF: [u8; 9] = [0xB9, 0xE8, 0x81, 0x52, 0x61, 0x73, 0x00, 0x2A, 0x6B];
+fn ambe_codec(mode: DvMode) -> AmbeCodec {
+    if mode == DvMode::DStar {
+        AmbeCodec::DStar
+    } else {
+        AmbeCodec::Dmr
+    }
+}
+
+fn tone_frame(phase: &mut usize) -> [i16; 160] {
+    let mut pcm = [0i16; 160];
+    for s in pcm.iter_mut() {
+        *s = ((2.0 * std::f32::consts::PI * 500.0 * *phase as f32 / 8000.0).sin() * 7000.0) as i16;
+        *phase += 1;
+    }
+    pcm
+}
+
+fn pcm_rms(pcm: &[i16]) -> f32 {
+    if pcm.is_empty() {
+        return 0.0;
+    }
+    let sum: f64 = pcm.iter().map(|&v| (v as f64) * (v as f64)).sum();
+    (sum / pcm.len() as f64).sqrt() as f32
+}
+
+fn decode_voice_events(mode: DvMode, events: &[RxEvent]) -> Vec<i16> {
+    let mut out = Vec::new();
+    if mode == DvMode::M17 {
+        let mut dec = codec2::Codec2::new(codec2::Codec2Mode::MODE_3200);
+        for e in events {
+            if let RxEvent::Voice(v) = e {
+                let n = ((v.bits as usize) + 7) / 8;
+                let mut off = 0;
+                while off + 8 <= n {
+                    let mut pcm = [0i16; 160];
+                    dec.decode(&mut pcm, &v.data[off..off + 8]);
+                    out.extend_from_slice(&pcm);
+                    off += 8;
+                }
+            }
+        }
+    } else if let Some(mut dec) = AmbeDecoder::new(ambe_codec(mode)) {
+        for e in events {
+            if let RxEvent::Voice(v) = e {
+                let mut f = [0u8; 9];
+                f.copy_from_slice(&v.data[..9]);
+                if let Some(pcm) = dec.decode(&f) {
+                    out.extend_from_slice(&pcm);
+                }
+            }
+        }
+    }
+    out
+}
 
 fn usage() {
     eprintln!(
@@ -32,7 +84,7 @@ fn usage() {
          usage:\n\
          \x20 dv8 selftest\n\
          \x20 dv8 mod --mode m17|dmr|dstar|ysf --out FILE.wav [--seconds N] [--gain 0..1]\n\
-         \x20 dv8 demod --mode m17|dmr|dstar|ysf --in FILE.wav [--verbose]\n\
+         \x20 dv8 demod --mode m17|dmr|dstar|ysf --in FILE.wav [--voice-out FILE.wav] [--verbose]\n\
          \x20 dv8 loopback --mode m17|dmr|dstar|ysf [--seconds N]\n",
         env!("CARGO_PKG_VERSION")
     );
@@ -98,15 +150,16 @@ fn parse_mode(args: &[String]) -> DvMode {
 fn selftest() -> Result<(), String> {
     let mut ok = true;
     for mode in [DvMode::M17, DvMode::Dmr, DvMode::DStar, DvMode::Ysf] {
-        let (headers, voices) = loopback(mode, 6.0)?;
-        let pass = headers > 0 && voices > 0;
+        let (headers, voices, rms) = loopback(mode, 6.0)?;
+        let pass = headers > 0 && voices > 0 && rms > 50.0;
         ok &= pass;
         println!(
-            "{:<7} {}  headers {:>3}  voice {:>4}",
+            "{:<7} {}  headers {:>3}  voice {:>4}  audio RMS {:>6.0}",
             format!("{mode:?}"),
             if pass { "PASS" } else { "FAIL" },
             headers,
-            voices
+            voices,
+            rms
         );
     }
     if ok {
@@ -118,7 +171,7 @@ fn selftest() -> Result<(), String> {
 }
 
 /// Generate a transmission in memory and feed it back into the receiver.
-fn loopback(mode: DvMode, seconds: f32) -> Result<(u32, u32), String> {
+fn loopback(mode: DvMode, seconds: f32) -> Result<(u32, u32, f32), String> {
     let blocks = (seconds * 48_000.0 / 960.0) as usize;
     let mut chunk = vec![0.0f32; 960];
     let mut events: Vec<RxEvent> = Vec::new();
@@ -162,15 +215,16 @@ fn loopback(mode: DvMode, seconds: f32) -> Result<(u32, u32), String> {
         DvMode::Dmr => {
             let mut tx = DmrTransmitter::new(DmrConfig::default());
             let mut rx = DmrReceiver::new();
+            let mut enc = AmbeEncoder::new(AmbeCodec::Dmr).ok_or("AMBE encoder")?;
+            let mut phase = 0usize;
             tx.set_gain(0.5);
             tx.key(true);
             for _ in 0..blocks {
-                for _ in 0..3 {
-                    let mut v = VoiceFrame::empty(DvMode::Dmr, Codec::Ambe72);
-                    v.bits = 72;
-                    v.data[..9].copy_from_slice(&SILENCE_DMR);
-                    tx.push(TxPayload::Voice(v)).map_err(|e| e.to_string())?;
-                }
+                let frame = enc.encode(&tone_frame(&mut phase));
+                let mut v = VoiceFrame::empty(DvMode::Dmr, Codec::Ambe72);
+                v.bits = 72;
+                v.data[..9].copy_from_slice(&frame);
+                tx.push(TxPayload::Voice(v)).map_err(|e| e.to_string())?;
                 tx.pull(&mut chunk);
                 rx.process(&chunk, &mut events);
             }
@@ -183,12 +237,15 @@ fn loopback(mode: DvMode, seconds: f32) -> Result<(u32, u32), String> {
         DvMode::DStar => {
             let mut tx = DStarTransmitter::new(DStarConfig::default());
             let mut rx = DStarReceiver::new();
+            let mut enc = AmbeEncoder::new(AmbeCodec::DStar).ok_or("AMBE encoder")?;
+            let mut phase = 0usize;
             tx.set_gain(0.5);
             tx.key(true);
             for _ in 0..blocks {
+                let frame = enc.encode(&tone_frame(&mut phase));
                 let mut v = VoiceFrame::empty(DvMode::DStar, Codec::Ambe72);
                 v.bits = 72;
-                v.data[..9].copy_from_slice(&SILENCE_DSTAR);
+                v.data[..9].copy_from_slice(&frame);
                 tx.push(TxPayload::Voice(v)).map_err(|e| e.to_string())?;
                 tx.pull(&mut chunk);
                 rx.process(&chunk, &mut events);
@@ -202,13 +259,16 @@ fn loopback(mode: DvMode, seconds: f32) -> Result<(u32, u32), String> {
         DvMode::Ysf => {
             let mut tx = YsfTransmitter::new(YsfConfig::default());
             let mut rx = YsfReceiver::new();
+            let mut enc = AmbeEncoder::new(AmbeCodec::Dmr).ok_or("AMBE encoder")?;
+            let mut phase = 0usize;
             tx.set_gain(0.5);
             tx.key(true);
             for _ in 0..blocks {
+                let frame = enc.encode(&tone_frame(&mut phase));
                 let mut v = VoiceFrame::empty(DvMode::Ysf, Codec::Ambe72);
                 v.bits = 72;
-                v.data[..9].copy_from_slice(&SILENCE_YSF);
-                let _ = tx.push(TxPayload::Voice(v));
+                v.data[..9].copy_from_slice(&frame);
+                tx.push(TxPayload::Voice(v)).map_err(|e| e.to_string())?;
                 tx.pull(&mut chunk);
                 rx.process(&chunk, &mut events);
             }
@@ -230,7 +290,8 @@ fn loopback(mode: DvMode, seconds: f32) -> Result<(u32, u32), String> {
         .filter(|e| matches!(e, RxEvent::Voice(_)))
         .count() as u32;
     let _ = rx_status_note(mode, &events);
-    Ok((headers, voices))
+    let rms = pcm_rms(&decode_voice_events(mode, &events));
+    Ok((headers, voices, rms))
 }
 
 fn rx_status_note(mode: DvMode, events: &[RxEvent]) -> u32 {
@@ -297,46 +358,89 @@ fn cmd_mod(args: &[String]) -> Result<(), String> {
         }
         DvMode::Dmr => {
             let mut tx = DmrTransmitter::new(DmrConfig::default());
+            let mut enc = AmbeEncoder::new(AmbeCodec::Dmr).ok_or("AMBE encoder")?;
+            let mut phase = 0usize;
             tx.set_gain(gain);
             tx.key(true);
             while written < total {
-                for _ in 0..3 {
-                    let mut v = VoiceFrame::empty(DvMode::Dmr, Codec::Ambe72);
-                    v.bits = 72;
-                    v.data[..9].copy_from_slice(&SILENCE_DMR);
-                    let _ = tx.push(TxPayload::Voice(v));
-                }
+                let frame = enc.encode(&tone_frame(&mut phase));
+                let mut v = VoiceFrame::empty(DvMode::Dmr, Codec::Ambe72);
+                v.bits = 72;
+                v.data[..9].copy_from_slice(&frame);
+                let _ = tx.push(TxPayload::Voice(v));
                 tx.pull(&mut chunk);
                 write_i16(&mut writer, &chunk)?;
                 written += chunk.len();
+            }
+            let delay = enc.delay();
+            for _ in 0..delay {
+                let frame = enc.flush();
+                let mut v = VoiceFrame::empty(DvMode::Dmr, Codec::Ambe72);
+                v.bits = 72;
+                v.data[..9].copy_from_slice(&frame);
+                let _ = tx.push(TxPayload::Voice(v));
+            }
+            for _ in 0..60 {
+                tx.pull(&mut chunk);
+                write_i16(&mut writer, &chunk)?;
             }
         }
         DvMode::DStar => {
             let mut tx = DStarTransmitter::new(DStarConfig::default());
+            let mut enc = AmbeEncoder::new(AmbeCodec::DStar).ok_or("AMBE encoder")?;
+            let mut phase = 0usize;
             tx.set_gain(gain);
             tx.key(true);
             while written < total {
+                let frame = enc.encode(&tone_frame(&mut phase));
                 let mut v = VoiceFrame::empty(DvMode::DStar, Codec::Ambe72);
                 v.bits = 72;
-                v.data[..9].copy_from_slice(&SILENCE_DSTAR);
+                v.data[..9].copy_from_slice(&frame);
                 let _ = tx.push(TxPayload::Voice(v));
                 tx.pull(&mut chunk);
                 write_i16(&mut writer, &chunk)?;
                 written += chunk.len();
             }
+            let delay = enc.delay();
+            for _ in 0..delay {
+                let frame = enc.flush();
+                let mut v = VoiceFrame::empty(DvMode::DStar, Codec::Ambe72);
+                v.bits = 72;
+                v.data[..9].copy_from_slice(&frame);
+                let _ = tx.push(TxPayload::Voice(v));
+            }
+            for _ in 0..60 {
+                tx.pull(&mut chunk);
+                write_i16(&mut writer, &chunk)?;
+            }
         }
         DvMode::Ysf => {
             let mut tx = YsfTransmitter::new(YsfConfig::default());
+            let mut enc = AmbeEncoder::new(AmbeCodec::Dmr).ok_or("AMBE encoder")?;
+            let mut phase = 0usize;
             tx.set_gain(gain);
             tx.key(true);
             while written < total {
+                let frame = enc.encode(&tone_frame(&mut phase));
                 let mut v = VoiceFrame::empty(DvMode::Ysf, Codec::Ambe72);
                 v.bits = 72;
-                v.data[..9].copy_from_slice(&SILENCE_YSF);
+                v.data[..9].copy_from_slice(&frame);
                 let _ = tx.push(TxPayload::Voice(v));
                 tx.pull(&mut chunk);
                 write_i16(&mut writer, &chunk)?;
                 written += chunk.len();
+            }
+            let delay = enc.delay();
+            for _ in 0..delay {
+                let frame = enc.flush();
+                let mut v = VoiceFrame::empty(DvMode::Ysf, Codec::Ambe72);
+                v.bits = 72;
+                v.data[..9].copy_from_slice(&frame);
+                let _ = tx.push(TxPayload::Voice(v));
+            }
+            for _ in 0..60 {
+                tx.pull(&mut chunk);
+                write_i16(&mut writer, &chunk)?;
             }
         }
         DvMode::P25 => return Err("P25 is not implemented".into()),
@@ -370,6 +474,21 @@ fn write_i16<W: std::io::Write + std::io::Seek>(
         let v = (s.clamp(-1.0, 1.0) * 32767.0) as i16;
         w.write_sample(v).map_err(|e| e.to_string())?;
     }
+    Ok(())
+}
+
+fn write_wav_i16(path: &str, samples: &[i16], sample_rate: u32) -> Result<(), String> {
+    let spec = hound::WavSpec {
+        channels: 1,
+        sample_rate,
+        bits_per_sample: 16,
+        sample_format: hound::SampleFormat::Int,
+    };
+    let mut w = hound::WavWriter::create(path, spec).map_err(|e| e.to_string())?;
+    for &s in samples {
+        w.write_sample(s).map_err(|e| e.to_string())?;
+    }
+    w.finalize().map_err(|e| e.to_string())?;
     Ok(())
 }
 
@@ -407,28 +526,28 @@ fn cmd_demod(args: &[String]) -> Result<(), String> {
     match mode {
         DvMode::M17 => {
             let mut rx = M17Receiver::new();
-            for chunk in samples.chunks(480) {
+            for chunk in samples.chunks(960) {
                 rx.process(chunk, &mut events);
             }
             println!("{:?}", rx.status());
         }
         DvMode::Dmr => {
             let mut rx = DmrReceiver::new();
-            for chunk in samples.chunks(480) {
+            for chunk in samples.chunks(960) {
                 rx.process(chunk, &mut events);
             }
             println!("{:?}", rx.status());
         }
         DvMode::DStar => {
             let mut rx = DStarReceiver::new();
-            for chunk in samples.chunks(480) {
+            for chunk in samples.chunks(960) {
                 rx.process(chunk, &mut events);
             }
             println!("{:?}", rx.status());
         }
         DvMode::Ysf => {
             let mut rx = YsfReceiver::new();
-            for chunk in samples.chunks(480) {
+            for chunk in samples.chunks(960) {
                 rx.process(chunk, &mut events);
             }
             println!("{:?}", rx.status());
@@ -448,6 +567,16 @@ fn cmd_demod(args: &[String]) -> Result<(), String> {
         "decoded: {headers} headers, {voices} voice frames, {} events",
         events.len()
     );
+    let pcm = decode_voice_events(mode, &events);
+    println!(
+        "voice audio: {} samples at 8 kHz, RMS {:.0}",
+        pcm.len(),
+        pcm_rms(&pcm)
+    );
+    if let Some(path) = parse_opt(args, "--voice-out") {
+        write_wav_i16(path, &pcm, 8_000)?;
+        println!("wrote decoded voice to {path}");
+    }
     if verbose {
         for e in &events {
             println!("{e:?}");
@@ -464,9 +593,9 @@ fn cmd_loopback(args: &[String]) -> Result<(), String> {
         .unwrap_or("4")
         .parse()
         .map_err(|_| "bad --seconds")?;
-    let (h, v) = loopback(mode, seconds)?;
-    println!("{mode:?}: {h} headers, {v} voice frames");
-    if h > 0 && v > 0 {
+    let (h, v, rms) = loopback(mode, seconds)?;
+    println!("{mode:?}: {h} headers, {v} voice frames, audio RMS {rms:.0}");
+    if h > 0 && v > 0 && rms > 50.0 {
         Ok(())
     } else {
         Err("no frames decoded".into())

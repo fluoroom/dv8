@@ -1,6 +1,6 @@
 # dv8 — project state
 
-Snapshot: **2026-12-01**, version **0.2.0**. Repository: <https://github.com/fluoroom/dv8>.
+Snapshot: **2026-12-01**, version **0.3.0**. Repository: <https://github.com/fluoroom/dv8>.
 
 This document is the honest handover: what is implemented and verified, what is
 approximate, and what a next contributor should do first.
@@ -12,13 +12,16 @@ dv8 is a working, tested, frontend-independent digital voice engine for the
 Tier II and D-STAR DV at the link/RF layer, with a shared 48 kHz DSP front end
 and a small web/CLI surface.
 
-* **118 automated tests pass** (`cargo test --workspace`), no hardware needed.
-* The **native CLI** round-trips all four modes end to end (`dv8 selftest`).
+* **122 automated tests pass** (`cargo test --workspace`), no hardware needed.
+* The **native CLI** round-trips all four modes end to end with real voice
+  (`dv8 selftest`: audio RMS 1.0k–5.1k), and `mod`/`demod` can encode and decode
+  AMBE voice to WAV.
 * The **browser build** self-tests all four modes from `file://` in Chrome
-  (`dist/difem.html?selftest=1` → `data-selftest="pass"`); the difem frontend
-  adds xombe AMBE encode/decode, so its voice events now carry real audio
-  (self-test RMS 3.8k–5.2k).
-* No C toolchain is required; no GPL code was copied into the engine.
+  (`dist/difem.html?selftest=1` → `data-selftest="pass"`), with decoded audio
+  (RMS 3.8k–5.2k) from the AMBE module exposed by the engine.
+* The wasm build needs no C toolchain (the AMBE module is prebuilt); native
+  builds compile the vendored xombe C codec. No GPL code was copied into the
+  engine.
 
 ## 2. What works
 
@@ -73,7 +76,9 @@ Implemented:
 * voice bursts as three 72-bit AMBE codewords (opaque);
 * transmitter: repeated Voice LC header → voice bursts (subscriber/MS sync,
   selected timeslot, silence for the other slot) → terminator;
-* receiver: header/terminator, voice frames, raw silence frames.
+* receiver: header/terminator, voice frames, raw silence frames;
+* voice-sync bursts are decoded as voice directly (they are never fed to the
+  data decoder, where a chance BPTC/RS pass could hide AMBE frames).
 
 Golden checks: ETSI idle message 96→196 bits and the full 264-bit burst; the
 MMDVM `TERMINATOR_DATA` burst decoded to CC=1/DT=2/empty LC; a constructed Voice
@@ -86,8 +91,8 @@ Not done (next priorities):
   currently sends the voice sync in every burst, which is fine for simplex and
   for DSD-FME but is not the full repeater superframe);
 * CSBK / UDT / data bursts, talker alias / GPS / SMS;
-* CACH-based slot discovery and BS-vs-MS inference;
-* AMBE 49→72 FEC (only opaque 72-bit frames are accepted).
+* CACH-based slot discovery and BS-vs-MS inference.
+* AMBE FEC is handled outside the mode crate by `dv8-ambe`.
 
 ### D-STAR DV
 
@@ -138,12 +143,28 @@ filtering, low-deviation mode, repeated headers for late entry (CSD1 is present
 in every communications frame), and the YSF end-of-call semantics beyond the
 terminator frame.
 
+### AMBE voice (`dv8-ambe`)
+
+* Vendored **xombe** (MIT, C99): encoder, decoder and DMR/D-STAR channel FEC.
+* `Codec::Dmr` = AMBE+2 2450 + DMR rate-33 FEC (used by DMR and YSF);
+  `Codec::DStar` = AMBE 2400 + D-STAR FEC.
+* Native API: `Encoder` produces 9-byte frames from 160 samples at 8 kHz with a
+  3/4-frame lookahead and a `flush`; `Decoder` returns 160 samples per frame.
+* The wasm build uses a prebuilt standalone module (`ambe.wasm`, committed) and
+  exposes it as `Engine::ambe_wasm()`; no Emscripten or C compiler is needed to
+  build the Rust wasm.
+* CLI: `mod` encodes a 500 Hz tone into real AMBE; `demod --voice-out FILE.wav`
+  writes decoded 8 kHz audio; `selftest` and `loopback` require audio RMS > 50.
+* Four crate tests cover both codec round-trips and the wasm asset.
+
 ### WebAssembly and CLI
 
 * `dv8-wasm` exposes `Engine` (mode switching, per-mode configuration, key,
-  push Codec2/AMBE, `pull_tx`, `process_rx`, JSON `poll`/`status`) and
-  `Codec2Vocoder` (3200 encode/decode).
-* `dv8-cli` exposes `selftest`, `mod` (WAV), `demod` (WAV), `loopback`.
+  push Codec2/AMBE, `pull_tx`, `process_rx`, JSON `poll`/`status`),
+  `Codec2Vocoder` (3200 encode/decode), and `Engine::ambe_wasm()` returning the
+  standalone xombe module bytes.
+* `dv8-cli` exposes `selftest`, `mod` (WAV with encoded voice), `demod` (WAV,
+  optional `--voice-out` 8 kHz voice) and `loopback` (RMS-checked).
 * Both use the same crates as any future frontend.
 
 ## 3. Verification method
@@ -168,11 +189,10 @@ headless Chrome, which is the strongest available check without radios.
 
 ## 4. Known limitations / caveats
 
-1. **The engine has no AMBE vocoder.** DMR/D-STAR/YSF voice is opaque 72-bit
-   frames. The reference difem web frontend bundles xombe (MIT, patent-encumbered)
-   to encode/decode live voice; the CLI still sends silence/imported frames. A
-   frontend can substitute a DVSI-licensed codec or dongle without touching the
-   engine.
+1. **AMBE is a reverse-engineered codec.** `dv8-ambe` vendors xombe (MIT), not
+   a DVSI-licensed implementation. It works and is tested, but codec quality
+   and patent provenance are separate from the MIT/Apache engine. The mode
+   crates remain codec-agnostic, so a licensed codec or dongle can replace it.
 2. **DMR is simplex/MS oriented.** Voice sync is sent every burst instead of the
    A–F embedded-signalling superframe; repeaters may still decode the call, but
    this is not a full Tier II subscriber implementation yet. CACH is not sent.
@@ -213,12 +233,12 @@ headless Chrome, which is the strongest available check without radios.
 6. **YSF completeness**: text/GPS/D-PRS and WIRES-X payloads, V/D Mode 2,
    voice-FR/data-FR, DG-ID receive filtering, low-deviation operation and
    header repetition for late entry.
-7. **AMBE integration**: done in the difem page via xombe. A DVSI licence, a
-   hardware dongle backend, or a native CLI codec path remain open; the engine
-   should stay codec-agnostic.
+7. **AMBE follow-up**: xombe is integrated natively in the CLI and exposed to
+   wasm. A DVSI-licensed codec or dongle backend can replace it behind the same
+   `dv8-ambe` API.
 8. **P25 Phase 1** as a new mode crate (the 4800 sym/s 4FSK modem and sync
    machinery already exist).
-8. **Performance**: SIMD-friendly inner loops, benchmark harness, optional
+9. **Performance**: SIMD-friendly inner loops, benchmark harness, optional
    `no_std` core for embedded frontends.
 
 ## 6. Repository layout
@@ -230,8 +250,9 @@ crates/
   dv8-dmr/    DMR mode
   dv8-dstar/  D-STAR mode
   dv8-ysf/    Yaesu System Fusion (C4FM) mode
-  dv8-wasm/   wasm-bindgen API + Codec2 3200
-  dv8-cli/    native binary
+  dv8-ambe/   xombe AMBE/AMBE+2 codec + vendored C + ambe.wasm
+  dv8-wasm/   wasm-bindgen API + Codec2 3200 + AMBE bytes
+  dv8-cli/    native binary (voice-capable)
 ```
 
 `cargo fmt --all` is clean and `cargo build --workspace` has no warnings at this
@@ -245,10 +266,10 @@ snapshot. `cargo clippy --workspace` reports only stylistic lints (range loops,
   never by the mode crates.
 * YSF facts were cross-checked against MMDVM/MMDVMHost (GPL); only protocol
   constants and independently generated vectors were used, not copied code.
-* AMBE+2: patented (DVSI). dv8 contains no encoder or decoder. The difem
-  frontend bundles xombe (MIT, reverse-engineered) with an explicit patent
-  notice; that is a frontend decision, not part of the engine's MIT/Apache
-  grant.
+* AMBE/AMBE+2: patented by DVSI. `dv8-ambe` vendors xombe (MIT), an independent
+  reverse-engineered implementation; its MIT license and provenance are in
+  `crates/dv8-ambe/vendor/xombe/LICENSE` and `THIRD_PARTY.md`. It is not DVSI-licensed
+  and is not covered by the dv8 MIT/Apache grant.
 * Protocol constants are facts. Reference implementations were read for
   verification; no GPL code, tables or comments were copied. Each mode's tests
   contain independently generated golden vectors.

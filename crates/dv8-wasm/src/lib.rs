@@ -44,6 +44,12 @@ pub struct Engine {
 
 #[wasm_bindgen]
 impl Engine {
+    /// Bytes of the prebuilt standalone xombe AMBE module (DMR/YSF AMBE+2 and
+    /// D-STAR AMBE 2400). Frontends instantiate it next to this engine.
+    pub fn ambe_wasm(&self) -> Vec<u8> {
+        dv8_ambe::AMBE_WASM.to_vec()
+    }
+
     /// Create an engine in M17 mode with default configuration.
     #[wasm_bindgen(constructor)]
     pub fn new() -> Engine {
