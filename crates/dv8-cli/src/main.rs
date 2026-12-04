@@ -611,6 +611,11 @@ fn cmd_demod(args: &[String]) -> Result<(), String> {
         let detected = scanner.detected();
         println!("auto: detected {:?}", detected);
         if verbose {
+            let st = scanner.status();
+            println!(
+                "auto: scores {:?} events {:?} weighted {:?}",
+                st.scores, st.events, st.weighted
+            );
             for e in &events {
                 println!("{e:?}");
             }

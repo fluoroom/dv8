@@ -62,10 +62,14 @@ int xombe__fec_encode_dstar(const uint8_t bits[7], uint8_t frame[9])
 void xombe__fec_stats_update(xombe_fec *f, xombe_fec_stats *st)
 {
     st->eps_t = st->eps0 + st->eps1;
-    st->bf = st->eps0 >= 4 || (st->eps0 >= 2 && st->eps_t >= 6);
+    /* difem local patch: only uncorrectable words are bad frames. The stock
+       rule also rejected 3+3 corrected errors, which silenced real marginal
+       DMR discriminator captures that still decode intelligibly. Mute only
+       when the running error rate is above 20% instead of 9.6%. */
+    st->bf = st->eps0 >= 4 || st->eps1 >= 4;
     f->eps_r = (uint32_t)((893u * (uint64_t)f->eps_r + EPS_R_ONE * (uint64_t)st->eps_t + 470u) / 940u);
     st->eps_r = f->eps_r;
-    st->hb = f->eps_r >= EPS_R_HB_MIN;
+    st->hb = f->eps_r >= (uint32_t)(EPS_R_ONE * 2u / 10u);
 }
 
 static unsigned dmr_decode(xombe_fec *f, const uint8_t air[9], uint8_t bits[7], xombe_fec_stats *st)

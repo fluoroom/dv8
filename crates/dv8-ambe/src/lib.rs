@@ -204,6 +204,36 @@ mod tests {
         assert!(rms > 500.0, "decoded rms {rms}");
     }
 
+    /// A marginal but correctable DMR frame must still play. Air bits 0, 4 and
+    /// 8 are C0 bits and 2, 6 and 10 are C1 bits; flipping them gives the
+    /// 3+3 corrected errors that real discriminator captures show. The stock
+    /// xombe error rule treated that as a bad frame and muted after three in a
+    /// row; the local patch only rejects uncorrectable words.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn correctable_errors_still_play() {
+        let mut enc = Encoder::new(Codec::Dmr).expect("encoder");
+        let mut dec = Decoder::new(Codec::Dmr).expect("decoder");
+        let delay = enc.delay();
+        let mut phase = 0usize;
+        let mut frames = Vec::new();
+        for _ in 0..(delay + 20) {
+            frames.push(enc.encode(&tone(&mut phase)));
+        }
+        let mut frame = frames[delay + 10];
+        for bit in [0usize, 4, 8, 2, 6, 10] {
+            frame[bit / 8] ^= 1 << (7 - (bit % 8));
+        }
+        let mut last_rms = 0.0f32;
+        for _ in 0..5 {
+            if let Some(pcm) = dec.decode(&frame) {
+                let e: f32 = pcm.iter().map(|&v| (v as f32) * (v as f32)).sum();
+                last_rms = (e / 160.0).sqrt();
+            }
+        }
+        assert!(last_rms > 100.0, "correctable frame muted, rms {last_rms}");
+    }
+
     #[test]
     fn wasm_asset_is_present() {
         assert!(AMBE_WASM.len() > 50_000);

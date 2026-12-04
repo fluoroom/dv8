@@ -44,6 +44,10 @@ pub struct ScanStatus {
     pub detected: Option<DvMode>,
     /// Per-mode confidence scores, in `M17, DMR, D-STAR, YSF, P25` order.
     pub scores: [f32; 5],
+    /// Events seen per mode, in the same order (diagnostics).
+    pub events: [u32; 5],
+    /// Total event weight per mode, in the same order (diagnostics).
+    pub weighted: [f32; 5],
 }
 
 /// Multi-mode receiver bank and detector.
@@ -54,6 +58,9 @@ pub struct ModeScanner {
     ysf: YsfReceiver,
     p25: P25Receiver,
     scores: [f32; 5],
+    counts: [u32; 5],
+    weighted: [f32; 5],
+    m17_valid: bool,
     locked: Option<DvMode>,
     since_lock: u32,
 }
@@ -73,6 +80,9 @@ impl ModeScanner {
             ysf: YsfReceiver::new(),
             p25: P25Receiver::new(),
             scores: [0.0; 5],
+            counts: [0; 5],
+            weighted: [0.0; 5],
+            m17_valid: false,
             locked: None,
             since_lock: 0,
         }
@@ -87,6 +97,8 @@ impl ModeScanner {
         ScanStatus {
             detected: self.locked,
             scores: self.scores,
+            events: self.counts,
+            weighted: self.weighted,
         }
     }
 
@@ -97,6 +109,9 @@ impl ModeScanner {
         self.ysf.reset();
         self.p25.reset();
         self.scores = [0.0; 5];
+        self.counts = [0; 5];
+        self.weighted = [0.0; 5];
+        self.m17_valid = false;
         self.locked = None;
         self.since_lock = 0;
     }
@@ -114,8 +129,27 @@ impl ModeScanner {
             *score *= 0.995;
         }
         for (i, evs) in events.iter().enumerate() {
+            self.counts[i] = self.counts[i].saturating_add(evs.len() as u32);
             for e in evs {
-                self.scores[i] += weight(e);
+                if let RxEvent::Header(h) = e {
+                    if h.mode == DvMode::M17 {
+                        self.m17_valid = true;
+                    }
+                }
+                // M17 has no CRC on stream frames and its 16-bit sync fires
+                // constantly on discriminator noise. Do not score M17 voice
+                // until a CRC-valid LSF header has proved the mode is real;
+                // syncs stay at a low weight so a real M17 carrier still
+                // acquires.
+                let w =
+                    if i == index(DvMode::M17) && !self.m17_valid && matches!(e, RxEvent::Voice(_))
+                    {
+                        0.0
+                    } else {
+                        weight(e)
+                    };
+                self.scores[i] += w;
+                self.weighted[i] += w;
             }
         }
 
@@ -171,8 +205,15 @@ impl ModeScanner {
 fn weight(e: &RxEvent) -> f32 {
     match e {
         // Validated headers are the strong evidence; voice/sync are common
-        // enough to appear spuriously in the wrong receiver.
-        RxEvent::Sync(_) => 0.2,
+        // enough to appear spuriously in the wrong receiver. Sync length is
+        // very different: DMR correlates 48 bits, M17 only 16. Real noise
+        // produces M17 syncs continuously and used to outrank a live DMR
+        // repeater; weight the longer, stronger sync much higher.
+        RxEvent::Sync(s) => match s.mode {
+            DvMode::M17 => 0.05,
+            DvMode::Dmr => 0.5,
+            _ => 0.2,
+        },
         // M17's 16-bit sync is the weakest of the five; require more evidence
         // before letting it outrank the structured headers.
         RxEvent::Header(h) => {
@@ -185,7 +226,7 @@ fn weight(e: &RxEvent) -> f32 {
         RxEvent::Data { .. } => 0.0,
         RxEvent::Voice(v) => {
             if v.mode == DvMode::M17 {
-                0.1
+                0.02
             } else {
                 0.05
             }

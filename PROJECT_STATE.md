@@ -1,6 +1,6 @@
 # dv8 — project state
 
-Snapshot: **2026-12-01**, version **0.5.0**. Repository: <https://github.com/fluoroom/dv8>.
+Snapshot: **2026-12-04**, version **0.5.0**. Repository: <https://github.com/fluoroom/dv8>.
 
 This document is the honest handover: what is implemented and verified, what is
 approximate, and what a next contributor should do first.
@@ -12,7 +12,7 @@ dv8 is a working, tested, frontend-independent digital voice engine for the
 Tier II, D-STAR DV, YSF and P25 Phase 1 at the link/RF layer, with a shared
 48 kHz DSP front end and a small web/CLI surface.
 
-* **134 automated tests pass** (`cargo test --workspace`), no hardware needed.
+* **136 automated tests pass** (`cargo test --workspace`), no hardware needed.
 * The **native CLI** round-trips all five modes end to end with real voice
   (`dv8 selftest`: audio RMS 1.0k–5.1k), and `mod`/`demod` can encode and decode
   AMBE and IMBE voice to WAV.
@@ -21,7 +21,12 @@ Tier II, D-STAR DV, YSF and P25 Phase 1 at the link/RF layer, with a shared
   (RMS 2.4k–5.2k) from the AMBE and IMBE codecs exposed by the engine; the same
   self-test auto-detects a DMR signal with `dv8-scan`.
 * **AUTO RX** runs all five receivers on the same discriminator audio, locks on
-  validated headers and follows the detected mode for TX.
+  sync/header evidence (DMR's 48-bit sync outweighs M17's 16-bit sync; M17
+  voice is gated on a CRC-valid LSF) and follows the detected mode for TX.
+* **First real DMR voice capture validated** (434.200 repeater, flat
+  discriminator): DMR RX now plays marginal but correctable frames instead of
+  muting them; a 62.5 s capture went from digital silence to voice audio. See
+  the real-capture section below and the `dv8-ambe/VENDORED.md` patch.
 * The wasm build needs no C toolchain (the AMBE module is prebuilt); native
   builds compile the vendored xombe C codec. No GPL code was copied into the
   engine.
@@ -158,7 +163,26 @@ terminator frame.
   build the Rust wasm.
 * CLI: `mod` encodes a 500 Hz tone into real AMBE; `demod --voice-out FILE.wav`
   writes decoded 8 kHz audio; `selftest` and `loopback` require audio RMS > 50.
-* Four crate tests cover both codec round-trips and the wasm asset.
+* Five crate tests cover both codec round-trips, the wasm asset and the
+  correctable-error regression below.
+
+### Real-capture DMR validation (2026-12-04)
+
+The first real DMR voice capture (434.200 repeater, FTM-150R + Digirig 9600
+flat discriminator, 48 kHz) exposed a codec policy bug rather than a modem bug:
+
+* The stock xombe DMR rule counted 3+3 corrected Golay errors as a bad frame
+  and muted after three in a row, and muted above a 9.6% running error rate.
+  The capture sits at ~6 corrected bits per 72-bit frame, so `dv8 demod` emitted
+  2298 frames of digital silence.
+* `vendor/xombe/fec/stats.c` now treats only uncorrectable words as bad and
+  mutes at 20%. The same capture decodes to voice (audio RMS 2039); the
+  `dmrrec7.wav` capture gives RMS 3165. DSD-FME/mbelib cross-checks confirm the
+  frames are valid and the call is on TS2.
+* `correctable_errors_still_play` flips 3 C0 and 3 C1 air bits and requires the
+  decoder to keep playing. `ambe.wasm` was rebuilt from the patched sources.
+* The capture is marginal (~8% raw bit errors); it is a policy/tolerance test,
+  not a clean-signal benchmark.
 
 ### P25 Phase 1 (C4FM / IMBE)
 
@@ -192,18 +216,25 @@ Implemented:
 
 * a `ModeScanner` that feeds the same 48 kHz audio to M17, DMR, D-STAR, YSF and
   P25 receivers simultaneously;
-* header-weighted scoring (validated headers 10, P25/DMR/YSF/D-STAR; M17's
-  16-bit sync weighted lower), with sync/data/voice as secondary evidence;
+* header-weighted scoring (validated headers 10, P25/DMR/YSF/D-STAR; M17 3),
+  with sync/data/voice as secondary evidence. Sync strength is mode-aware:
+  DMR's 48-bit sync scores 0.5, M17's 16-bit sync 0.05, the rest 0.2. M17 voice
+  is not scored until a CRC-valid LSF header has been seen, because noise
+  produces M17 syncs continuously;
 * lock when one mode leads clearly, continuous re-evaluation and mode switch;
 * only the selected mode's events are forwarded to the frontend;
+* `ScanStatus` also exposes per-mode event and weighted totals, and
+  `dv8 demod --mode auto --verbose` prints the scores;
 * the engine's `set_mode('auto')` and `status()` JSON (`auto`, `detected`) let
   PTT follow the detected mode; the CLI has `demod --mode auto`; the page has an
   AUTO tab and applies all saved mode configurations.
 
 Tests: `dv8-scan` synthesizes a transmission in each of the five modes and
 asserts the scanner locks onto it; the CLI detects all five from WAVs; the page
-self-test detects DMR. This is heuristic detection: on a weak signal a false
-header can still win, and a real radio bench is still required.
+self-test detects DMR. On the real 434.200 DMR capture the scanner used to lock
+as M17 and now locks DMR. This is still heuristic: a noise-only tail can let
+M17 syncs accumulate, there is no hangtime yet, and a real radio bench is still
+required.
 
 ### WebAssembly and CLI
 
@@ -257,17 +288,20 @@ headless Chrome, which is the strongest available check without radios.
    thresholds are deliberately conservative but not perfect.
 6. **Timing lock metric is unreliable** (it reads near zero even when the modem
    is locked). It is a UI diagnostic only, not used by the decoders.
-7. **No hardware validation yet.** Levels, deviation, PTT polarity and the
-   FTM-150 data-port behaviour need a bench test. The engine tolerates a wide
-   receive level range by design; transmit gain must be calibrated per radio.
+7. **No TX hardware validation yet.** The first real RX discriminator capture
+   now decodes (434.200 repeater, DMR), but levels, deviation, PTT polarity and
+   the FTM-150 data-port behaviour still need a bench test. The engine tolerates
+   a wide receive level range by design; transmit gain must be calibrated per
+   radio.
 8. **Web Serial is Chrome/Edge desktop only**, and permission persistence on
    `file://` is not guaranteed. A localhost server is the safer deployment.
 9. **Performance is designed-in but not benchmarked** against a formal target.
    The DSP is O(taps/sample), allocation-free and runs comfortably faster than
    real time in release; no SIMD optimisation has been done.
-10. **AUTO detection is heuristic.** It can lock late, switch on a false
-    header, and adds five parallel receivers' CPU cost. There is no
-    simultaneous multi-mode decode.
+10. **AUTO detection is heuristic.** It can lock late and adds five parallel
+    receivers' CPU cost. DMR syncs now outweigh M17 false syncs and M17 voice
+    waits for an LSF header, but a noise-only tail can still flip the mode after
+    the hangtime margin. There is no simultaneous multi-mode decode.
 11. **P25 is Phase 1 conventional only.** No HDU, TSDU/PDU/CSBK, trunking,
     encryption, LC Reed-Solomon correction or Phase 2; the exact filter and
     deviation match still need a hardware check.
@@ -276,7 +310,9 @@ headless Chrome, which is the strongest available check without radios.
 
 1. **Bench validation** with a radio, sound card and optocoupler: measure
    deviation vs gain, verify PTT, capture discriminator audio with M17/DMR/D-STAR
-   signals from real radios, and run the demodulators on those captures.
+   signals from real radios, and run the demodulators on those captures. The DMR
+   RX path now has a real marginal capture; confirm it by ear and get a cleaner
+   one if possible.
 2. **DMR CACH + embedded LC + superframe**: full A–F voice superframe, Short LC,
    CC/slot checks; then CSBK/UDT and talker alias.
 3. **D-STAR slow data**: text (0x40), GPS/D-PRS (0x30), header copy (0x50/0x51),
@@ -293,8 +329,8 @@ headless Chrome, which is the strongest available check without radios.
    `dv8-ambe` API.
 8. **P25 completeness**: HDU, TSDU/PDU/CSBK, RS correction, trunking,
    encryption signalling and Phase 2 (TDMA/AMBE+2).
-9. **AUTO robustness**: tune the score weights and lock hysteresis against real
-   captures, and add a confidence/evidence display for the selected mode.
+9. **AUTO robustness**: add hangtime/squelch against noise-only tails and expose
+   the per-mode scores/evidence in the UI; tune on more real captures.
 10. **Performance**: SIMD-friendly inner loops, benchmark harness, optional
    `no_std` core for embedded frontends.
 
