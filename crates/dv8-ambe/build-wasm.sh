@@ -31,4 +31,5 @@ emcc wasm/shim.c $FILES -Ivendor/xombe/include -Ivendor/xombe -Ibuild-cfg \
   -sEXPORTED_FUNCTIONS='_js_frame_in,_js_frame_out,_js_pcm_in,_js_pcm_out,_js_dec_init,_js_dec_frame,_js_enc_init,_js_enc_delay,_js_enc_frame,_js_enc_flush' \
   -sEXPORTED_RUNTIME_METHODS='' --no-entry -o ambe.wasm
 "
+chmod 644 ambe.wasm
 ls -l ambe.wasm
