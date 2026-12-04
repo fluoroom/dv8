@@ -47,6 +47,7 @@ pub struct Engine {
     events: Vec<RxEvent>,
     sample_clock: u64,
     rx_enabled: bool,
+    rx_inverted: bool,
 }
 
 #[wasm_bindgen]
@@ -77,6 +78,7 @@ impl Engine {
             events: Vec::with_capacity(MAX_EVENTS),
             sample_clock: 0,
             rx_enabled: true,
+            rx_inverted: false,
         }
     }
 
@@ -229,35 +231,39 @@ impl Engine {
     }
 
     /// Push 48 kHz discriminator audio.
+    ///
+    /// With [`Self::set_rx_inverted`] enabled the samples are negated before
+    /// the receivers, which is the manual test aid for a radio or sound card
+    /// that inverts the discriminator.
     pub fn process_rx(&mut self, input: &[f32]) {
         self.sample_clock = self.sample_clock.wrapping_add(input.len() as u64);
         if !self.rx_enabled {
             return;
         }
-        if self.auto {
-            let evs = self.scanner.process(input);
-            self.events.extend(evs);
-            if let Some(m) = self.scanner.detected() {
-                self.mode = m;
-            }
-            if self.events.len() > MAX_EVENTS {
-                let excess = self.events.len() - MAX_EVENTS;
-                self.events.drain(..excess);
-            }
-            return;
+        if self.rx_inverted {
+            let inverted: Vec<f32> = input.iter().map(|&x| -x).collect();
+            self.process_rx_samples(&inverted);
+        } else {
+            self.process_rx_samples(input);
         }
-        let events = &mut self.events;
-        match self.mode {
-            DvMode::M17 => self.m17_rx.process(input, events),
-            DvMode::Dmr => self.dmr_rx.process(input, events),
-            DvMode::DStar => self.dstar_rx.process(input, events),
-            DvMode::Ysf => self.ysf_rx.process(input, events),
-            DvMode::P25 => self.p25_rx.process(input, events),
+    }
+
+    /// Invert the receiver input polarity.
+    ///
+    /// This is a manual test aid: some radios and sound cards present the
+    /// discriminator upside down, and the mode sync detectors are polarity
+    /// sensitive. Changing the setting resets the receiver state.
+    pub fn set_rx_inverted(&mut self, inverted: bool) {
+        if self.rx_inverted != inverted {
+            self.rx_inverted = inverted;
+            self.reset_receivers();
+            self.events.clear();
         }
-        if self.events.len() > MAX_EVENTS {
-            let excess = self.events.len() - MAX_EVENTS;
-            self.events.drain(..excess);
-        }
+    }
+
+    /// True when receiver samples are negated in software.
+    pub fn rx_inverted(&self) -> bool {
+        self.rx_inverted
     }
 
     /// Enable or disable the receiver (keeps the audio clock running).
@@ -425,7 +431,7 @@ impl Engine {
         };
         let detected_name = detected.map(|m| m.name()).unwrap_or("");
         format!(
-            "{{\"mode\":\"{}\",\"auto\":{},\"detected\":\"{}\",\"synced\":{},\"slot\":{},\"levelDb\":{:.1},\"snrDb\":{:.1},\"lock\":{:.2},\"framesOk\":{},\"framesBad\":{},\"ber\":{:.5},\"inverted\":{},\"txKeyed\":{},\"txQueued\":{},\"txIdle\":{},\"clockMs\":{}}}",
+            "{{\"mode\":\"{}\",\"auto\":{},\"detected\":\"{}\",\"synced\":{},\"slot\":{},\"levelDb\":{:.1},\"snrDb\":{:.1},\"lock\":{:.2},\"framesOk\":{},\"framesBad\":{},\"ber\":{:.5},\"inverted\":{},\"rxInverted\":{},\"txKeyed\":{},\"txQueued\":{},\"txIdle\":{},\"clockMs\":{}}}",
             mode_name,
             self.auto,
             detected_name,
@@ -438,6 +444,7 @@ impl Engine {
             st.frames_bad,
             st.ber(),
             st.inverted,
+            self.rx_inverted,
             tx.keyed,
             tx.queued,
             self.tx_idle(),
@@ -458,6 +465,33 @@ impl Engine {
 }
 
 impl Engine {
+    fn process_rx_samples(&mut self, input: &[f32]) {
+        if self.auto {
+            let evs = self.scanner.process(input);
+            self.events.extend(evs);
+            if let Some(m) = self.scanner.detected() {
+                self.mode = m;
+            }
+            if self.events.len() > MAX_EVENTS {
+                let excess = self.events.len() - MAX_EVENTS;
+                self.events.drain(..excess);
+            }
+            return;
+        }
+        let events = &mut self.events;
+        match self.mode {
+            DvMode::M17 => self.m17_rx.process(input, events),
+            DvMode::Dmr => self.dmr_rx.process(input, events),
+            DvMode::DStar => self.dstar_rx.process(input, events),
+            DvMode::Ysf => self.ysf_rx.process(input, events),
+            DvMode::P25 => self.p25_rx.process(input, events),
+        }
+        if self.events.len() > MAX_EVENTS {
+            let excess = self.events.len() - MAX_EVENTS;
+            self.events.drain(..excess);
+        }
+    }
+
     fn reset_receivers(&mut self) {
         self.m17_rx.reset();
         self.dmr_rx.reset();
@@ -754,5 +788,57 @@ mod json_tests {
             },
         );
         println!("END {out}");
+    }
+
+    #[test]
+    fn manual_rx_inversion_recovers_dmr_voice() {
+        const SILENCE: [u8; 9] = [0xB9, 0xE8, 0x81, 0x52, 0x61, 0x73, 0x00, 0x2A, 0x6B];
+
+        // Generate a normal-polarity DMR voice signal.
+        let mut tx = Engine::new();
+        tx.set_mode("dmr").unwrap();
+        tx.configure_dmr(1, 1, 0x1234, 0x56, false).unwrap();
+        tx.key(true);
+        let mut chunk = vec![0.0f32; 960];
+        let mut audio = Vec::new();
+        for _ in 0..300 {
+            tx.push_ambe(&SILENCE).unwrap();
+            let n = tx.pull_tx(&mut chunk);
+            audio.extend_from_slice(&chunk[..n]);
+        }
+        assert!(
+            audio.len() > 48_000,
+            "TX produced only {} samples",
+            audio.len()
+        );
+
+        // The discriminator is upside down; only the manual override can
+        // recover it.
+        for x in &mut audio {
+            *x = -*x;
+        }
+
+        let decode = |inverted: bool| {
+            let mut rx = Engine::new();
+            rx.set_mode("dmr").unwrap();
+            rx.set_rx_inverted(inverted);
+            let mut voices = 0;
+            for part in audio.chunks(480) {
+                rx.process_rx(part);
+                voices += rx.poll().matches("\"t\":\"voice\"").count();
+            }
+            voices
+        };
+
+        let normal = decode(false);
+        let inverted = decode(true);
+        assert!(
+            normal < 10,
+            "inverted audio decoded {normal} voice frames without the override"
+        );
+        assert!(
+            inverted > 200,
+            "manual inversion recovered only {inverted} voice frames"
+        );
     }
 }

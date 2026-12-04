@@ -23,6 +23,13 @@ enum Phase {
     },
 }
 
+/// Voice bursts in a real call arrive every 60 ms (288 symbols). A voice sync
+/// that appears after a longer silence is usually a data burst whose sync
+/// happens to correlate with the voice pattern; decoding it yields noise.
+/// Requiring continuity drops those isolated false positives (a call is only
+/// delayed by its first 60 ms burst).
+const VOICE_CONTINUITY_SYMBOLS: u64 = 400;
+
 /// DMR receiver.
 pub struct DmrReceiver {
     front: RxFrontEnd,
@@ -34,6 +41,7 @@ pub struct DmrReceiver {
     status: RxStatus,
     since_sync: u32,
     seq: u32,
+    last_voice_pos: u64,
 }
 
 impl Default for DmrReceiver {
@@ -64,6 +72,7 @@ impl DmrReceiver {
             },
             since_sync: 0,
             seq: 0,
+            last_voice_pos: 0,
         }
     }
 
@@ -157,6 +166,12 @@ impl DmrReceiver {
         // the data decoder, because a chance BPTC/RS pass would hide the
         // AMBE frames. This matters for real voice payloads.
         if _kind == SyncKind::Voice {
+            let pos = self.front.symbols();
+            let gap = pos.saturating_sub(self.last_voice_pos);
+            self.last_voice_pos = pos;
+            if gap > VOICE_CONTINUITY_SYMBOLS {
+                return;
+            }
             let (voice_bits, evm) = slice(symbols, amp, inverted);
             let vf = burst::decode_voice(&pack(&voice_bits));
             for frame in vf {
@@ -200,7 +215,23 @@ impl DmrReceiver {
         self.status.inverted = inverted;
         if let Some(lc) = data.lc {
             match data.data_type {
-                1 => events.push(RxEvent::Header(header_info(lc, data.color_code))),
+                // FLCO 0x00/0x03 are group/unit voice headers. Other
+                // opcodes (notably 0x04 short data) are not voice calls and
+                // must not be reported as a voice header.
+                1 if lc.flco == 0x00 || lc.flco == 0x03 => {
+                    events.push(RxEvent::Header(header_info(lc, data.color_code)));
+                }
+                1 => {
+                    let mut payload = [0u8; 32];
+                    payload[..9].copy_from_slice(&lc.to_bytes());
+                    events.push(RxEvent::Data {
+                        mode: DvMode::Dmr,
+                        slot: 0,
+                        kind: lc.flco,
+                        bits: 72,
+                        data: payload,
+                    });
+                }
                 2 => events.push(RxEvent::End {
                     mode: DvMode::Dmr,
                     slot: 0,
@@ -236,6 +267,7 @@ impl Receiver for DmrReceiver {
         self.phase = Phase::Search;
         self.since_sync = 0;
         self.seq = 0;
+        self.last_voice_pos = 0;
         self.status = RxStatus {
             mode: DvMode::Dmr,
             level_db: -120.0,

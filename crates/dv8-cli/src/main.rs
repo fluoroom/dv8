@@ -98,7 +98,7 @@ fn usage() {
          usage:\n\
          \x20 dv8 selftest\n\
          \x20 dv8 mod --mode m17|dmr|dstar|ysf|p25 --out FILE.wav [--seconds N] [--gain 0..1]\n\
-         \x20 dv8 demod --mode m17|dmr|dstar|ysf|p25|auto --in FILE.wav [--voice-out FILE.wav] [--verbose]\n\
+         \x20 dv8 demod --mode m17|dmr|dstar|ysf|p25|auto --in FILE.wav [--voice-out FILE.wav] [--invert] [--verbose]\n\
          \x20 dv8 loopback --mode m17|dmr|dstar|ysf|p25 [--seconds N]\n",
         env!("CARGO_PKG_VERSION")
     );
@@ -594,6 +594,12 @@ fn cmd_demod(args: &[String]) -> Result<(), String> {
     if spec.channels > 1 {
         let ch = spec.channels as usize;
         samples = samples.chunks(ch).map(|c| c[0]).collect();
+    }
+    // Manual test aid for a radio or interface that inverts the discriminator.
+    if has_flag(args, "--invert") {
+        for s in &mut samples {
+            *s = -*s;
+        }
     }
 
     if auto {
